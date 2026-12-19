@@ -1,0 +1,21 @@
+{
+  "name": "truco",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Truco paulista e mineiro no navegador, com mesas em tempo real e sem conta.",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/rooms.test.js test/page.test.js",
+    "test:browser": "node test/browser.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "playwright": "^1.57.0"
+  }
+}

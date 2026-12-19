@@ -1,0 +1,729 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>Truco</title>
+<meta name="description" content="Jogo de truco para celular, 1 contra 1 ou em duplas com 4 jogadores, com regras paulista (vira e manilha variável) e mineiro (manilhas fixas). Os jogadores entram na mesma mesa com um código de quatro dígitos e jogam em tempo real; o computador pode completar cadeiras vazias ou servir de treino. Visual escuro e minimalista, com cartas de vidro fosco e botões redondos de Truco, Aceitar e Correr.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#000;--ink:#f5f5f7;--mut:#8e8e93;--dim:#5a5a5f;--glass:rgba(255,255,255,.075);--line:rgba(255,255,255,.13);--panel:#1c1c1e;--acc:#8f7cff;--acc2:#b3a6ff;--win:#7ee0a1;--lose:#ff6b6b}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:3px}
+.hide{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+#lobby{height:100dvh;overflow-y:auto;padding:max(28px,env(safe-area-inset-top)) 20px max(28px,env(safe-area-inset-bottom));display:flex;flex-direction:column;align-items:center;background:radial-gradient(120% 70% at 50% 0%,#2a2a2e 0%,#0b0b0c 55%,#000 100%)}
+.hero{width:100%;max-width:420px;text-align:center;padding-top:4vh}
+.hero h1{font-size:clamp(52px,16vw,76px);line-height:1;letter-spacing:-.045em;font-weight:700;margin:0}
+.hero p{color:var(--mut);margin:12px auto 0;max-width:30ch}
+.fan{position:relative;height:160px;margin:22px auto 4px;width:240px}
+.fan .card{position:absolute;left:50%;top:10px;margin-left:-44px}
+.form{width:100%;max-width:420px;display:grid;gap:14px;margin-top:8px}
+.lbl{font-size:13px;color:var(--mut);margin:0 0 6px 4px}
+.inp{width:100%;height:52px;border-radius:16px;border:1px solid var(--line);background:var(--glass);color:var(--ink);font:500 17px Inter,system-ui,sans-serif;padding:0 16px;-webkit-user-select:text;user-select:text}
+.inp::placeholder{color:var(--dim)}
+.seg{display:grid;grid-template-columns:1fr 1fr;background:var(--glass);border:1px solid var(--line);border-radius:16px;padding:4px;gap:4px}
+.seg button{height:44px;border-radius:12px;font-weight:600;color:var(--mut)}
+.seg button[aria-pressed=true]{background:#fff;color:#000}
+.rule{font-size:13px;color:var(--mut);margin:6px 4px 0;min-height:2.9em}
+.big{height:56px;border-radius:28px;font-weight:600;font-size:17px;width:100%}
+.big.pri{background:#fff;color:#000}
+.big.sec{background:var(--glass);border:1px solid var(--line)}
+.big:disabled{opacity:.4}
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px}
+.row .big{width:auto;padding:0 22px}
+.code-inp{letter-spacing:.3em;text-align:center;font-size:20px}
+.note{font-size:13px;color:var(--mut);text-align:center;margin:4px 0 0}
+.sep{display:flex;align-items:center;gap:12px;color:var(--dim);font-size:13px}
+.sep::before,.sep::after{content:"";flex:1;height:1px;background:var(--line)}
+</style>
+<section id="lobby">
+  <div class="hero">
+    <h1>Truco.</h1>
+    <p>Paulista ou mineiro, um contra um ou em duplas, cada um no seu celular.</p>
+    <div class="fan" id="fan" aria-hidden="true"></div>
+  </div>
+  <div class="form">
+    <div>
+      <p class="lbl">Seu nome</p>
+      <input class="inp" id="nick" maxlength="14" placeholder="Como te chamam na mesa" autocomplete="nickname">
+    </div>
+    <div>
+      <p class="lbl">Regra</p>
+      <div class="seg" role="group" aria-label="Regra">
+        <button id="vPaul" aria-pressed="true">Paulista</button>
+        <button id="vMin" aria-pressed="false">Mineiro</button>
+      </div>
+      <p class="rule" id="ruleTxt"></p>
+    </div>
+    <div>
+      <p class="lbl">Mesa</p>
+      <div class="seg" role="group" aria-label="Jogadores">
+        <button id="n2" aria-pressed="true">1 contra 1</button>
+        <button id="n4" aria-pressed="false">Duplas (4)</button>
+      </div>
+    </div>
+    <button class="big pri" id="btnCreate" disabled>Criar mesa</button>
+    <div class="row">
+      <input class="inp code-inp" id="code" inputmode="numeric" maxlength="4" placeholder="0000" aria-label="Código da mesa">
+      <button class="big sec" id="btnJoin" disabled>Entrar</button>
+    </div>
+    <p class="note" id="netNote">Conectando…</p>
+    <div class="sep">ou</div>
+    <button class="big sec" id="btnBot">Treinar contra o computador</button>
+  </div>
+</section>
+
+<style>
+#game{height:100dvh;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top);background:#000;position:relative;overflow:hidden}
+.bar{display:flex;align-items:center;justify-content:space-between;padding:12px 18px 0}
+.circ{width:48px;height:48px;border-radius:50%;background:#1c1c1e;display:grid;place-items:center;position:relative;font-weight:600;font-size:15px;flex:none}
+.circ svg{position:absolute;inset:0;transform:rotate(-90deg)}
+.score{text-align:center}
+.score b{font-size:21px;font-weight:600;letter-spacing:-.01em}
+.score small{display:block;font-size:12px;color:var(--mut)}
+.who{font-size:13px;color:var(--mut);display:flex;align-items:center;justify-content:center;gap:6px}
+.who b{color:var(--ink);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:9em}
+.who.on::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--acc2);box-shadow:0 0 8px var(--acc)}
+.top{text-align:center;padding-top:12px}
+.backs{display:flex;justify-content:center;margin-top:8px;height:84px}
+.backs .card{margin:0 -12px}
+.backs.open .card{margin:0 3px}
+.mid{flex:1;position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;min-height:190px}
+.side{position:absolute;top:42%;transform:translateY(-50%);display:flex;flex-direction:column;align-items:center;gap:6px;width:82px}
+.side.l{left:2px}.side.r{right:2px}
+.side .who{flex-direction:column;gap:2px;text-align:center}
+.side .who b{max-width:80px;font-size:12px}
+.minis{display:flex;justify-content:center}
+.minis .card{margin:0 -7px}
+.minis.open .card{margin:0 1px}
+.cross{position:relative;width:220px;height:196px}
+.cross.two{height:176px;width:120px}
+.cross .pos{position:absolute}
+.cross .b{left:50%;bottom:0;transform:translateX(-50%)}
+.cross .t{left:50%;top:0;transform:translateX(-50%)}
+.cross .l{left:0;top:50%;transform:translateY(-50%)}
+.cross .r{right:0;top:50%;transform:translateY(-50%)}
+.chiprow{display:flex;align-items:center;gap:16px}
+.chip{width:46px;height:46px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#a99bff,#7a66f2 70%);color:#fff;display:grid;place-items:center;font-weight:700;font-size:16px;box-shadow:0 0 0 3px rgba(143,124,255,.22)}
+.dots{display:flex;gap:6px}
+.dots i{width:9px;height:9px;border-radius:50%;background:#2c2c2e;display:block}
+.dots i.w{background:var(--win)}.dots i.l{background:var(--lose)}.dots i.t{background:var(--mut)}
+.vira{position:absolute;left:16px;top:2px;display:flex;flex-direction:column;align-items:center;gap:4px;font-size:11px;color:var(--mut)}
+.status{font-size:14px;color:var(--mut);text-align:center;min-height:20px;padding:0 20px}
+.status b{color:var(--ink);font-weight:600}
+</style>
+<style>
+.card{width:88px;height:124px;border-radius:18px;background:linear-gradient(155deg,#48484d,#2a2a2e 55%,#333337);border:1px solid rgba(255,255,255,.16);box-shadow:0 10px 30px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.12);position:relative;flex:none;color:#fff;transition:transform .18s ease,box-shadow .18s ease}
+.card .rk{position:absolute;left:12px;top:8px;font-size:34px;font-weight:500;letter-spacing:-.02em}
+.card .st{position:absolute;left:12px;bottom:10px;font-size:30px;line-height:1}
+.card.man{border-color:rgba(179,166,255,.7);box-shadow:0 10px 30px rgba(0,0,0,.55),0 0 18px rgba(143,124,255,.35),inset 0 1px 0 rgba(255,255,255,.15)}
+.card.man::after{content:"";position:absolute;right:10px;top:12px;width:7px;height:7px;border-radius:50%;background:var(--acc2)}
+.card.back{background:#1d1d20 repeating-linear-gradient(135deg,transparent 0 9px,rgba(255,255,255,.85) 9px 12px);background-clip:padding-box;border:6px solid #1d1d20;box-shadow:0 8px 24px rgba(0,0,0,.6),0 0 0 1px rgba(255,255,255,.12)}
+.card.sm{width:60px;height:84px;border-radius:13px}
+.card.sm .rk{font-size:24px;left:9px;top:5px}.card.sm .st{font-size:21px;left:9px;bottom:7px}
+.card.md{width:66px;height:94px;border-radius:14px}
+.card.md .rk{font-size:26px;left:9px;top:5px}.card.md .st{font-size:22px;left:9px;bottom:7px}
+.card.xs{width:30px;height:42px;border-radius:7px;box-shadow:0 4px 10px rgba(0,0,0,.6)}
+.card.xs.back{border-width:3px;background:#1d1d20 repeating-linear-gradient(135deg,transparent 0 4px,rgba(255,255,255,.85) 4px 6px);background-clip:padding-box}
+.card.xs .rk{font-size:13px;left:4px;top:2px}.card.xs .st{font-size:12px;left:4px;bottom:3px}
+.card.xs.man::after{width:4px;height:4px;right:4px;top:5px}
+.card.won{box-shadow:0 0 0 2px var(--win),0 10px 30px rgba(0,0,0,.6)}
+.card.lost{opacity:.45}
+.card.drop{animation:drop .28s ease-out}
+@keyframes drop{from{opacity:0;scale:.85}}
+</style>
+<style>
+.panel{background:var(--panel);border-radius:44px 44px 0 0;padding:0 18px max(18px,env(safe-area-inset-bottom));position:relative}
+.hand{display:flex;justify-content:center;height:150px;align-items:flex-end;transform:translateY(-34px);margin-bottom:-34px}
+.hand .card{margin:0 -3px}
+.hand .card:nth-child(1){transform:rotate(-5deg) translateY(4px)}
+.hand .card:nth-child(3){transform:rotate(5deg) translateY(4px)}
+.hand.two .card:nth-child(1){transform:rotate(-3deg)}.hand.two .card:nth-child(2){transform:rotate(3deg)}
+.hand .card.sel{transform:translateY(-22px)!important;z-index:2;box-shadow:0 0 0 2px #fff,0 18px 40px rgba(0,0,0,.7)}
+.hand .card:disabled{cursor:default}
+.mine{margin:6px 0 14px}
+.acts{display:flex;justify-content:center;gap:22px}
+.act{width:84px;height:84px;border-radius:50%;background:#2c2c2e;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:13px;font-weight:500;transition:opacity .15s,background .15s}
+.act svg{width:22px;height:22px}
+.act:disabled{opacity:.3}
+.act.hot{background:var(--acc);color:#fff}
+.act.wht{background:#fff;color:#000}
+@media (max-height:720px){.top{padding-top:4px}.backs{height:64px}.card.sm{width:46px;height:64px;border-radius:10px}.card.sm .rk{font-size:19px;left:7px;top:3px}.card.sm .st{font-size:16px;left:7px;bottom:5px}.mid{min-height:170px;gap:8px}.cross{height:172px;width:200px}.cross.two{height:150px;width:100px}.card.md{width:58px;height:82px;border-radius:12px}.card.md .rk{font-size:22px}.card.md .st{font-size:19px}.hand{height:128px}.card{width:80px;height:112px}.act{width:70px;height:70px;font-size:12px}.mine{margin:4px 0 10px}}
+</style>
+<style>
+.flash{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;z-index:20}
+.flash:not(:empty){animation:dim 1.3s ease forwards}
+@keyframes dim{0%{background:rgba(0,0,0,0)}15%,80%{background:rgba(0,0,0,.6)}100%{background:rgba(0,0,0,0)}}
+.flash span{font-size:clamp(46px,15vw,72px);font-weight:800;letter-spacing:-.04em;animation:pop 1.3s ease forwards;opacity:0;text-align:center}
+.flash small{display:block;font-size:16px;font-weight:500;color:var(--mut);letter-spacing:0}
+.flash span.call{color:#fff}.flash span.ok{color:var(--win)}.flash span.run{color:var(--lose)}.flash span.info{color:var(--acc2);font-size:clamp(34px,10vw,52px)}
+@keyframes pop{0%{opacity:0;transform:scale(.6)}15%{opacity:1;transform:scale(1.08)}30%{transform:scale(1)}80%{opacity:1}100%{opacity:0;transform:scale(1)}}
+.sheet{position:absolute;inset:0;background:rgba(0,0,0,.6);z-index:30;display:flex;align-items:flex-end;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+.sheet .in{background:var(--panel);width:100%;border-radius:28px 28px 0 0;padding:22px 20px max(22px,env(safe-area-inset-bottom));max-height:85dvh;overflow-y:auto}
+.sheet h2{margin:0 0 6px;font-size:24px;letter-spacing:-.02em}
+.sheet p,.sheet li{color:var(--mut);font-size:15px}
+.sheet ul{padding-left:18px;margin:8px 0 18px}
+.sheet .big+.big{margin-top:10px}
+.center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;gap:14px;z-index:15;background:#000;overflow-y:auto}
+.center .codebig{font-size:64px;font-weight:700;letter-spacing:.12em;line-height:1}
+.center p{color:var(--mut);margin:0;max-width:32ch}
+.center .big{max-width:340px}
+.banner{position:absolute;left:16px;right:16px;top:calc(env(safe-area-inset-top) + 70px);background:#3a2a10;color:#ffd38a;border-radius:14px;padding:10px 14px;font-size:14px;text-align:center;z-index:12}
+.end h2{font-size:44px;letter-spacing:-.04em;margin:0}
+.seats{display:grid;grid-template-columns:1fr 1fr;gap:10px;width:100%;max-width:340px}
+.team{display:grid;gap:8px}
+.team h3{margin:0;font-size:12px;font-weight:600;color:var(--mut)}
+.seat{height:56px;border-radius:16px;background:var(--glass);border:1px solid var(--line);padding:0 12px;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;text-align:left}
+.seat b{font-weight:600;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.seat small{font-size:12px;color:var(--mut)}
+.seat.free{border-style:dashed}
+.seat.you{border-color:#fff}
+.seat:disabled{cursor:default}
+</style>
+<section id="game" class="hide">
+  <div class="bar">
+    <div class="circ" aria-label="Pontos"><svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="21" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" id="ringArc" stroke-dasharray="132" stroke-dashoffset="132"/></svg><span id="ringTxt">0</span></div>
+    <div class="score"><b id="scoreTxt">0 × 0</b><small id="scoreSub">até 12</small></div>
+    <button class="circ" id="btnMenu" aria-label="Menu"><svg viewBox="0 0 48 48" style="transform:none"><g fill="#fff"><circle cx="20" cy="20" r="2.6"/><circle cx="28" cy="20" r="2.6"/><circle cx="20" cy="28" r="2.6"/><circle cx="28" cy="28" r="2.6"/></g></svg></button>
+  </div>
+  <div class="top">
+    <div class="who" id="topWho"></div>
+    <div class="backs" id="topCards"></div>
+  </div>
+  <div class="mid">
+    <div class="vira" id="viraBox"></div>
+    <div class="side l hide" id="sideL"></div>
+    <div class="side r hide" id="sideR"></div>
+    <div class="cross" id="cross"></div>
+    <div class="chiprow"><div class="dots" id="dots"></div><div class="chip" id="chip">1</div></div>
+    <div class="status" id="status"></div>
+  </div>
+  <div class="panel">
+    <div class="hand" id="hand"></div>
+    <div class="who mine" id="mine"></div>
+    <div class="acts" id="acts"></div>
+  </div>
+  <div class="flash" id="flash"></div>
+  <div class="banner hide" id="banner"></div>
+  <div class="center hide" id="wait"></div>
+  <div class="sheet hide" id="sheet"></div>
+</section>
+
+<script src="engine.js"></script>
+<script src="room.js"></script>
+<script>
+{
+const T = window.Truco;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+const clean = (s, d) => String(s || '').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, '').trim().slice(0, 14) || d;
+
+const RULES = {
+  paulista: 'Vira uma carta e a seguinte vira manilha. Mão vale 1; truco 3, seis 6, nove 9, doze 12.',
+  mineiro: 'Manilhas fixas: 4♣, 7♥, A♠, 7♦. Mão vale 2; truco 4, seis 6, nove 10, doze 12.',
+};
+
+let variant = store.get('truco.v') === 'mineiro' ? 'mineiro' : 'paulista';
+let players = store.get('truco.p') === '4' ? 4 : 2;
+let cid = store.get('truco.cid');
+if (!cid) { cid = Math.random().toString(36).slice(2, 12); store.set('truco.cid', cid); }
+$('nick').value = store.get('truco.n') || '';
+
+// --- estado local ---
+let mode = null;          // 'bot' | 'host' | 'guest'
+let G = null;             // partida (treino e anfitrião)
+let V = null;             // visão na tela
+let sel = -1, handKey = '', lastFx = 0, fxInit = false, lastTblKey = '';
+let room = null, net = null, myPeer = null;
+let seats = [], peersNow = new Map(), acks = {}, tableCode = '', tableN = 2, tableV = 'paulista';
+let hb = null, advTimer = null, botTimer = null;
+let lastViewKey = '', pendingAct = null, actTimer = null, lastStateAt = 0, watch = null, epoch = 0, hostEpoch = 0, hostPeer = null;
+
+// --- cartas ---
+function manOf(v) { return { v: v.v, man: v.vira ? (v.vira.r + 1) % 10 : -1 }; }
+function cardHTML(c, cls, gm) {
+  if (!c || c.h) return `<div class="card back ${cls || ''}"></div>`;
+  const man = gm && T.power(gm, c) >= 10;
+  return `<div class="card ${cls || ''} ${man ? 'man' : ''}"><span class="rk">${T.RANKS[c.r]}</span><span class="st">${T.SUITS[c.s]}</span></div>`;
+}
+
+$('fan').innerHTML = [{ r: 9, s: 3 }, { r: 7, s: 1 }, { r: 0, s: 3 }].map((c, i) =>
+  cardHTML(c, '', null).replace('class="card', `style="transform:rotate(${(i - 1) * 12}deg) translateX(${(i - 1) * 56}px) translateY(${Math.abs(i - 1) * 12}px)" class="card`)).join('');
+
+function setVariant(v) {
+  variant = v; store.set('truco.v', v);
+  $('vPaul').setAttribute('aria-pressed', v === 'paulista');
+  $('vMin').setAttribute('aria-pressed', v === 'mineiro');
+  $('ruleTxt').textContent = RULES[v];
+}
+function setPlayers(n) {
+  players = n; store.set('truco.p', String(n));
+  $('n2').setAttribute('aria-pressed', n === 2);
+  $('n4').setAttribute('aria-pressed', n === 4);
+}
+setVariant(variant); setPlayers(players);
+$('vPaul').onclick = () => setVariant('paulista');
+$('vMin').onclick = () => setVariant('mineiro');
+$('n2').onclick = () => setPlayers(2);
+$('n4').onclick = () => setPlayers(4);
+$('code').addEventListener('input', (e) => { e.target.value = e.target.value.replace(/\D/g, '').slice(0, 4); });
+function nick() { const n = clean($('nick').value, ''); store.set('truco.n', n); return n || 'Jogador'; }
+
+// --- conexão (servidor de mesas deste próprio jogo) ---
+function setNet(ok, msg) { $('btnCreate').disabled = !ok; $('btnJoin').disabled = !ok; $('netNote').textContent = msg; }
+setNet(false, 'Conectando…');
+(async () => {
+  try {
+    const res = await fetch('/health', { cache: 'no-store' });
+    if (!res.ok || !window.TrucoRooms) throw new Error('offline');
+    room = window.TrucoRooms;
+    setNet(true, 'Crie a mesa e mande o código pra galera, ou digite o código que te passaram.');
+  } catch {
+    room = null;
+    setNet(false, 'Não consegui conectar ao servidor das mesas. Recarregue a página. Enquanto isso, dá pra treinar contra o computador.');
+  }
+})();
+
+function showGame() { $('lobby').classList.add('hide'); $('game').classList.remove('hide'); }
+function showLobby() { $('game').classList.add('hide'); $('lobby').classList.remove('hide'); }
+function waitScreen(html) { const w = $('wait'); if (html) { w.innerHTML = html; w.classList.remove('hide'); } else { w.innerHTML = ''; w.classList.add('hide'); } }
+function banner(t) { const b = $('banner'); if (t) { b.textContent = t; b.classList.remove('hide'); } else b.classList.add('hide'); }
+
+function cleanup() {
+  clearInterval(hb); clearTimeout(advTimer); clearTimeout(botTimer); clearInterval(actTimer); clearInterval(watch);
+  hb = advTimer = botTimer = actTimer = watch = null;
+  if (net) { try { net.leave(); } catch {} }
+  net = null; G = null; V = null; mode = null; hostPeer = null; pendingAct = null; lastViewKey = '';
+  seats = []; peersNow = new Map(); acks = {};
+  sel = -1; handKey = ''; lastFx = 0; fxInit = false; lastTblKey = '';
+  banner(''); waitScreen(''); $('sheet').classList.add('hide');
+}
+function leave() { cleanup(); showLobby(); }
+
+// --- treino contra o computador ---
+$('btnBot').onclick = () => {
+  cleanup(); mode = 'bot';
+  const n = players, me = nick();
+  const names = n === 4 ? [me, 'Computador 1', 'Parceiro', 'Computador 2'] : [me, 'Computador'];
+  G = T.newGame(variant, names, n, null, names.map((x, i) => i > 0));
+  showGame(); changed();
+};
+
+// --- anfitrião ---
+function seatName(s) { return s ? (s.bot ? 'Computador' : s.name) : ''; }
+function present(s) { return !!s && (s.me || s.bot || peersNow.has(s.peer)); }
+
+$('btnCreate').onclick = async () => {
+  if (!room) return;
+  cleanup(); mode = 'host'; epoch = Date.now();
+  tableN = players; tableV = variant;
+  const name = nick();
+  tableCode = String(Math.floor(1000 + Math.random() * 9000));
+  seats = Array.from({ length: tableN }, (_, i) => (i === 0 ? { me: true, name } : null));
+  showGame();
+  waitScreen('<p>Abrindo a mesa…</p>');
+  try { net = await room.join('truco-' + tableCode); }
+  catch (e) { waitScreen('<p>Não consegui abrir a mesa. Tente de novo.</p><button class="big sec" id="wBack">Voltar</button>'); $('wBack').onclick = leave; return; }
+  try { await net.presence({ r: 'h', n: name }); } catch {}
+  net.onPeers(onHostPeers);
+  net.on('act', onGuestAct);
+  hb = setInterval(sendAll, 2000);
+  renderHostLobby();
+};
+
+function onHostPeers(ch) {
+  const me = ch.peers.find((p) => p.sameTab); if (me) myPeer = me.peer;
+  peersNow = new Map(ch.peers.filter((p) => !p.isMe && p.presence && p.presence.r === 'g').map((p) => [p.peer, p.presence]));
+  for (const [peer, pr] of peersNow) {
+    const pc = typeof pr.cid === 'string' ? pr.cid.slice(0, 20) : '';
+    if (!pc) continue;
+    const nm = clean(pr.n, 'Amigo');
+    const s = seats.findIndex((x) => x && x.cid === pc);
+    if (s >= 0) {
+      if (seats[s].peer !== peer || seats[s].name !== nm) {
+        seats[s].peer = peer; seats[s].name = nm;
+        if (G) { G.names[s] = nm; G.bots[s] = false; }
+      }
+    } else if (!G) {
+      const free = seats.findIndex((x) => x === null);
+      if (free >= 0) seats[free] = { cid: pc, peer, name: nm };
+    }
+  }
+  if (!G) {
+    // na sala de espera, quem saiu libera a cadeira
+    seats = seats.map((x) => (x && !x.me && !x.bot && !peersNow.has(x.peer) ? null : x));
+    if (tableN === 2 && seats.every(present)) startHost();
+    else renderHostLobby();
+  } else {
+    hostBanner();
+    changed(true);
+  }
+  sendAll();
+}
+
+function hostBanner() {
+  const gone = seats.map((x, i) => (x && !present(x) && !G.bots[i] ? x.name : null)).filter(Boolean);
+  banner(gone.length ? `${gone.join(' e ')} saiu da mesa. Quando voltar com o mesmo código, continua de onde parou.` : '');
+}
+
+function startHost() {
+  if (!seats.every(present)) return;
+  G = T.newGame(tableV, seats.map(seatName), tableN, null, seats.map((x) => !!(x && x.bot)));
+  waitScreen('');
+  changed();
+}
+
+function onGuestAct(m) {
+  if (m.sameTab) return;
+  const d = m.data || {};
+  if (typeof d.id !== 'number' || typeof d.cid !== 'string') return;
+  const s = seats.findIndex((x) => x && !x.me && !x.bot && x.cid === d.cid && x.peer === m.peer);
+  if (s < 0) return;
+  if (d.id <= (acks[d.cid] || 0)) { sendAll(); return; }
+  acks[d.cid] = d.id;
+  const a = d.a || {};
+  if (!G) {
+    if (a.t === 'sit' && a.seat > 0 && a.seat < tableN && seats[a.seat] === null) { seats[a.seat] = seats[s]; seats[s] = null; }
+    renderHostLobby(); sendAll(); return;
+  }
+  T.act(G, s, a);
+  changed();
+}
+
+function lobbyView(me) {
+  return { lobby: 1, n: tableN, v: tableV, code: tableCode, me, seats: seats.map((x) => (x ? { name: seatName(x), bot: !!x.bot } : null)) };
+}
+
+function sendAll() {
+  if (mode !== 'host' || !net) return;
+  const seated = new Set();
+  seats.forEach((x, i) => {
+    if (!x || x.me || x.bot || !peersNow.has(x.peer)) return;
+    seated.add(x.peer);
+    const view = G ? T.view(G, i) : lobbyView(i);
+    net.emit('st', { e: epoch, gp: x.peer, ack: acks[x.cid] || 0, view }).catch(() => {});
+  });
+  for (const peer of peersNow.keys()) if (!seated.has(peer)) net.emit('st', { e: epoch, gp: peer, full: 1 }).catch(() => {});
+}
+
+function seatsHTML(list, me, canTap) {
+  const tile = (i) => {
+    const x = list[i];
+    const you = i === me;
+    const label = x ? esc(x.name) : 'Vazio';
+    const sub = you ? 'você' : x ? (x.bot ? 'completa a mesa' : (i === 0 ? 'criou a mesa' : 'na mesa')) : (canTap(i) ? (mode === 'host' ? 'tocar: computador' : 'tocar pra sentar') : 'esperando');
+    return `<button class="seat ${x ? '' : 'free'} ${you ? 'you' : ''}" data-seat="${i}" ${canTap(i) ? '' : 'disabled'}><b>${label}</b><small>${sub}</small></button>`;
+  };
+  if (list.length === 2) return `<div class="seats">${tile(0)}${tile(1)}</div>`;
+  return `<div class="seats"><div class="team"><h3>Dupla 1</h3>${tile(0)}${tile(2)}</div><div class="team"><h3>Dupla 2</h3>${tile(1)}${tile(3)}</div></div>`;
+}
+
+function renderHostLobby() {
+  if (mode !== 'host' || G) return;
+  const ready = seats.every(present);
+  const list = seats.map((x) => (x ? { name: seatName(x), bot: !!x.bot } : null));
+  const tap = (i) => i > 0 && (seats[i] === null || (seats[i] && seats[i].bot));
+  const four = tableN === 4;
+  waitScreen(`<p>Código da mesa</p><div class="codebig">${tableCode}</div>
+    <p>${four ? 'Mande o código pros outros três. Cada um abre este jogo, digita o código e toca em Entrar. Quem fica na mesma dupla joga de frente.' : 'Mande esse código pro seu amigo. Ele abre este mesmo jogo, digita o código e toca em Entrar.'}</p>
+    ${four ? seatsHTML(list, 0, tap) : ''}
+    <p style="font-size:13px">Truco ${tableV} · ${four ? (ready ? 'mesa completa' : 'toque numa cadeira vazia pra pôr o computador') : 'aguardando…'}</p>
+    ${four ? `<button class="big pri" id="wStart" ${ready ? '' : 'disabled'}>Começar</button>` : ''}
+    <button class="big sec" id="wCopy">Copiar código</button><button class="big sec" id="wBack">Cancelar</button>`);
+  $('wCopy').onclick = () => { try { navigator.clipboard.writeText(tableCode).then(() => { $('wCopy').textContent = 'Copiado'; }, () => {}); } catch {} };
+  $('wBack').onclick = leave;
+  if ($('wStart')) $('wStart').onclick = startHost;
+  $('wait').querySelectorAll('.seat').forEach((b) => b.onclick = () => {
+    const i = +b.dataset.seat;
+    if (!tap(i)) return;
+    seats[i] = seats[i] ? null : { bot: true };
+    renderHostLobby(); sendAll();
+  });
+}
+
+// --- convidado ---
+$('btnJoin').onclick = async () => {
+  const code = $('code').value;
+  if (!room) return;
+  if (!/^\d{4}$/.test(code)) { $('netNote').textContent = 'Digite os 4 números do código.'; $('code').focus(); return; }
+  cleanup(); mode = 'guest';
+  const name = nick();
+  showGame();
+  waitScreen(`<p>Entrando na mesa ${esc(code)}…</p>`);
+  try { net = await room.join('truco-' + code); }
+  catch (e) { waitScreen(`<p>Não consegui entrar. Tente de novo.</p><p style="font-size:12px">(código: ${esc(e && (e.code || e.message))})</p><button class="big sec" id="wBack">Voltar</button>`); $('wBack').onclick = leave; return; }
+  try { await net.presence({ r: 'g', n: name, cid }); } catch {}
+  net.onPeers((ch) => { const me = ch.peers.find((p) => p.sameTab); if (me) myPeer = me.peer; });
+  net.on('st', (m) => {
+    if (m.isMe) return;
+    const d = m.data || {};
+    if (!myPeer || d.gp !== myPeer) return;
+    if (hostPeer && m.peer !== hostPeer && Date.now() - lastStateAt < 8000) return;
+    if (d.full) {
+      if (!V) { waitScreen('<p>Essa mesa está cheia ou a partida já começou.</p><button class="big sec" id="wBack">Voltar</button>'); $('wBack').onclick = leave; }
+      return;
+    }
+    const v = d.view;
+    if (!v || typeof v !== 'object') return;
+    if (V && !V.lobby && !v.lobby && d.e === hostEpoch && v.seq < V.seq) return;
+    hostPeer = m.peer; hostEpoch = d.e; lastStateAt = Date.now();
+    banner('');
+    if (pendingAct && d.ack >= pendingAct.id) { pendingAct = null; clearInterval(actTimer); actTimer = null; }
+    const key = JSON.stringify(v) + '|' + !!pendingAct;
+    if (key === lastViewKey) return; // reenvio igual: não redesenha
+    lastViewKey = key;
+    if (v.lobby) { V = v; renderGuestLobby(v); }
+    else { waitScreen(''); render(v); }
+  });
+  const t0 = Date.now();
+  watch = setInterval(() => {
+    if (!V && Date.now() - t0 > 9000 && !$('wait').querySelector('#wBack')) { waitScreen(`<p>Ainda não achei a mesa ${esc(code)}. Confira o código e se quem criou está com a tela da mesa aberta.</p><button class="big sec" id="wBack">Voltar</button>`); $('wBack').onclick = leave; }
+    if (V && Date.now() - lastStateAt > 7000) banner('Sem sinal de quem criou a mesa. Esperando voltar…');
+  }, 1500);
+};
+
+function renderGuestLobby(v) {
+  const tap = (i) => v.seats[i] === null && i > 0 && !pendingAct;
+  waitScreen(`<p>Mesa ${esc(v.code)} · truco ${esc(v.v)}</p>
+    ${v.n === 4 ? seatsHTML(v.seats, v.me, tap) + '<p style="font-size:13px">Toque numa cadeira vazia pra trocar de lugar. Quem fica na mesma coluna é dupla.</p>' : ''}
+    <p>Esperando ${esc(v.seats[0] ? v.seats[0].name : 'quem criou')} começar…</p>
+    <button class="big sec" id="wBack">Sair</button>`);
+  $('wBack').onclick = leave;
+  $('wait').querySelectorAll('.seat').forEach((b) => b.onclick = () => { const i = +b.dataset.seat; if (tap(i)) guestSend({ t: 'sit', seat: i }); });
+}
+
+function guestSend(a) {
+  pendingAct = { id: Date.now(), a, cid };
+  const push = () => {
+    if (net && pendingAct) net.emit('act', pendingAct).catch(() => {});
+  };
+  push();
+  clearInterval(actTimer); actTimer = setInterval(push, 1200);
+}
+
+// --- ações da tela ---
+function doAct(a) {
+  if (mode === 'guest') {
+    guestSend(a);
+    document.querySelectorAll('#acts .act, #hand .card').forEach((b) => { b.disabled = true; });
+    if (a.t === 'play') { const el = $('hand').children[a.i]; if (el) el.style.opacity = '.3'; }
+    return;
+  }
+  if (!G) return;
+  if (T.act(G, 0, a)) changed();
+}
+
+function changed(quiet) {
+  if (!G) return;
+  if (!quiet) G.seq++;
+  render(T.view(G, 0));
+  if (!quiet) sendAll();
+  schedule();
+}
+function schedule() {
+  clearTimeout(advTimer);
+  if (G.phase === 'reveal' || G.phase === 'handover') {
+    const s = G.seq;
+    advTimer = setTimeout(() => { if (G && G.seq === s) { T.advance(G); changed(); } }, G.phase === 'reveal' ? 1400 : 2700);
+  }
+  clearTimeout(botTimer);
+  const p = T.botTurn(G);
+  if (p >= 0) {
+    const s = G.seq;
+    botTimer = setTimeout(() => {
+      if (!G || G.seq !== s) return;
+      const a = T.bot(G, p);
+      if (a && T.act(G, p, a)) changed();
+    }, 750 + Math.random() * 550);
+  }
+}
+
+// --- desenho da partida ---
+const ICON = {
+  truco: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 14l5-5 5 5"/><path d="M7 19l5-5 5 5"/></svg>',
+  play: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg>',
+  ok: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  run: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  again: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v5h5"/></svg>',
+};
+function btn(id, label, icon, cls, dis) { return `<button class="act ${cls || ''}" data-a="${id}" ${dis ? 'disabled' : ''}>${ICON[icon]}<span>${label}</span></button>`; }
+const idle = (label) => btn('x', label, 'truco', '', 1) + btn('x', 'Jogar', 'play', '', 1) + btn('x', 'Correr', 'run', '', 1);
+
+function render(v) {
+  V = v;
+  const n = v.n, me = v.me, myT = me % 2, opT = 1 - myT, gm = manOf(v);
+  const nm = (p) => (p === me ? 'Você' : esc(v.names[p]));
+  const rel = (p) => (p - me + n) % n;
+  const posOf = (p) => (n === 2 ? ['b', 't'] : ['b', 'r', 't', 'l'])[rel(p)];
+  const seatAt = (pos) => { for (let p = 0; p < n; p++) if (posOf(p) === pos) return p; return -1; };
+  const partner = n === 4 ? (me + 2) % 4 : -1;
+  const pts = (p) => (n === 2 ? ` · ${v.sc[p % 2]} pts` : p === partner ? ' · parceiro' : '');
+  const on = (p) => (v.phase === 'play' && !v.pending && v.turn === p ? ' on' : '');
+
+  // placar
+  $('scoreTxt').textContent = `${v.sc[myT]} × ${v.sc[opT]}`;
+  $('scoreSub').textContent = n === 4 ? `Nós × Eles · truco ${v.v}` : `Truco ${v.v} · até 12`;
+  $('chip').textContent = v.val;
+  $('ringTxt').textContent = v.sc[myT];
+  $('ringArc').setAttribute('stroke-dashoffset', String(132 - 132 * Math.min(12, v.sc[myT]) / 12));
+
+  // jogador de cima (adversário no 1x1, parceiro nas duplas)
+  const tp = seatAt('t');
+  $('topWho').className = 'who' + on(tp);
+  $('topWho').innerHTML = `<b>${nm(tp)}</b><span>${pts(tp)}</span>`;
+  const topOpen = v.open ? v.open[tp] : tp === partner && v.partner ? v.partner : null;
+  $('topCards').className = 'backs' + (topOpen ? ' open' : '');
+  $('topCards').innerHTML = topOpen ? topOpen.map((c) => cardHTML(c, 'sm', gm)).join('') : Array.from({ length: v.counts[tp] }, () => cardHTML(null, 'sm')).join('');
+
+  // laterais (duplas)
+  for (const [pos, id] of [['l', 'sideL'], ['r', 'sideR']]) {
+    const el = $(id);
+    if (n !== 4) { el.classList.add('hide'); continue; }
+    const p = seatAt(pos), op = v.open ? v.open[p] : null;
+    el.classList.remove('hide');
+    el.innerHTML = `<div class="who${on(p)}"><b>${nm(p)}</b></div><div class="minis${op ? ' open' : ''}">${op ? op.map((c) => cardHTML(c, 'xs', gm)).join('') : Array.from({ length: v.counts[p] }, () => cardHTML(null, 'xs')).join('')}</div>`;
+  }
+
+  $('viraBox').innerHTML = v.vira ? cardHTML(v.vira, n === 4 ? 'xs' : 'sm', null) + '<span>vira</span>' : '';
+
+  // mesa
+  const tk = v.table.map((t) => t.p + ':' + (t.c.r * 4 + t.c.s)).join(',') + '|' + v.rounds.length;
+  const prevKey = lastTblKey; lastTblKey = tk;
+  $('cross').className = 'cross' + (n === 2 ? ' two' : '');
+  $('cross').innerHTML = v.table.map((t, i) => {
+    let cls = 'md';
+    if (v.phase === 'reveal') {
+      const best = Math.max(...v.table.map((x) => T.power(gm, x.c)));
+      const top = T.power(gm, t.c) === best;
+      cls += v.roundW === -1 ? (top ? '' : ' lost') : top && t.p % 2 === v.roundW ? ' won' : ' lost';
+    }
+    if (tk !== prevKey && i === v.table.length - 1) cls += ' drop';
+    return `<div class="pos ${posOf(t.p)}">${cardHTML(t.c, cls, gm)}</div>`;
+  }).join('');
+
+  // rodadas
+  $('dots').innerHTML = [0, 1, 2].map((i) => `<i class="${i < v.rounds.length ? (v.rounds[i] === -1 ? 't' : v.rounds[i] === myT ? 'w' : 'l') : ''}"></i>`).join('');
+
+  // minha mão
+  if (JSON.stringify(v.hand) !== handKey) { sel = -1; handKey = JSON.stringify(v.hand); }
+  const myTurn = v.phase === 'play' && !v.pending && v.turn === me;
+  $('mine').className = 'who mine' + on(me);
+  $('mine').innerHTML = `<b>${esc(v.names[me])}</b><span>${n === 2 ? ` · ${v.sc[myT]} pts` : ''}</span>`;
+  $('hand').className = 'hand' + (v.hand.length === 2 ? ' two' : '');
+  $('hand').innerHTML = v.hand.map((c, i) => {
+    const h = cardHTML(c.h ? null : c, i === sel ? 'sel' : '', gm);
+    return h.replace('<div class="card', `<button data-i="${i}" ${myTurn ? '' : 'disabled'} aria-label="${c.h ? 'Carta coberta' : T.RANKS[c.r] + ' de ' + T.SUIT_NAMES[c.s]}" class="card`).replace(/<\/div>$/, '</button>');
+  }).join('');
+
+  // status e botões
+  const nextCall = T.CALLS[v.level + 1] || 'Truco';
+  const us = n === 4 ? 'Sua dupla' : 'Você';
+  const them = n === 4 ? 'A outra dupla' : nm((me + 1) % 2);
+  let st = '', acts = '';
+  if (v.phase === 'over') {
+    st = v.winner === myT ? `<b>${us} ganhou a partida!</b>` : `<b>${them}</b> ganhou a partida.`;
+  } else if (v.phase === 'handover' && v.result) {
+    const r = v.result, p = r.pts === 1 ? 'ponto' : 'pontos';
+    st = r.w === -1 ? 'Empatou tudo, ninguém pontua.' : `<b>${r.w === myT ? us : them}</b> ${r.w === myT && n === 2 ? 'levou' : 'levou'} ${r.pts} ${p}${r.reason === 'correu' ? ' (correram)' : ''}.`;
+    acts = idle(nextCall);
+  } else if (v.phase === 'onze') {
+    const nmz = v.v === 'mineiro' ? 'Mão de dez' : 'Mão de onze';
+    if (v.onzeTeam === myT) {
+      st = `<b>${nmz}.</b> ${n === 4 ? 'Você vê as cartas do parceiro. ' : ''}Joga valendo ${T.VALUES[v.v][1]} ou corre e dá ${T.VALUES[v.v][0]}?`;
+      acts = btn('orun', 'Correr', 'run') + btn('oplay', 'Jogar', 'ok', 'wht');
+    } else {
+      st = `<b>${nmz}</b> ${n === 4 ? 'da outra dupla' : 'do ' + them}. Decidindo se joga…`;
+      acts = idle('Truco');
+    }
+  } else if (v.pending) {
+    const pc = T.CALLS[v.pending.to];
+    if (v.pending.team !== myT) {
+      st = `<b>${nm(v.pending.by)}</b> pediu <b>${pc}</b>. Vale ${T.VALUES[v.v][v.pending.to]}.`;
+      acts = btn('run', 'Correr', 'run') + btn('ok', 'Aceitar', 'ok', 'wht') + (v.pending.to < 4 ? btn('up', T.CALLS[v.pending.to + 1], 'truco', 'hot') : '');
+    } else {
+      st = `<b>${nm(v.pending.by)}</b> ${v.pending.by === me ? 'pediu' : 'pediu'} <b>${pc}</b>. Esperando a resposta…`;
+      acts = btn('x', pc, 'truco', 'hot', 1) + btn('x', 'Jogar', 'play', '', 1) + btn('x', 'Correr', 'run', '', 1);
+    }
+  } else if (v.phase === 'reveal') {
+    st = v.roundW === -1 ? 'Rodada empatada.' : v.roundW === myT ? (n === 4 ? `${nm(v.roundTop)} fez a rodada pra vocês.` : 'Você fez a rodada.') : `${nm(v.roundTop)} fez a rodada.`;
+    acts = idle(nextCall);
+  } else if (myTurn) {
+    st = v.ferro ? '<b>Mão de ferro:</b> ninguém vê as cartas. Escolha uma.' : sel < 0 ? 'Sua vez. Toque numa carta.' : 'Toque de novo na carta ou em Jogar.';
+    acts = btn('truco', nextCall, 'truco', v.canTruco ? 'hot' : '', !v.canTruco) + btn('play', 'Jogar', 'play', 'wht', sel < 0) + btn('x', 'Correr', 'run', '', 1);
+  } else {
+    st = `Vez de <b>${nm(v.turn)}</b>…`;
+    acts = idle(nextCall);
+  }
+  $('status').innerHTML = st;
+  $('acts').innerHTML = acts;
+
+  // anúncio grande
+  if (!fxInit) { fxInit = true; lastFx = v.fx ? v.fx.id : 0; if (v.fx && v.fx.kind === 'info') lastFx = -1; }
+  if (v.fx && v.fx.id !== lastFx) {
+    lastFx = v.fx.id;
+    const by = v.fx.by >= 0 && v.fx.by !== me && v.fx.kind !== 'info' ? `<small>${esc(v.names[v.fx.by])}</small>` : '';
+    const fl = $('flash'); fl.innerHTML = ''; void fl.offsetWidth;
+    fl.innerHTML = `<span class="${v.fx.kind}">${by}${esc(v.fx.text)}</span>`;
+    try { if (navigator.vibrate && v.fx.by >= 0 && v.fx.by % 2 !== myT) navigator.vibrate(60); } catch {}
+  }
+
+  if (v.phase === 'over') {
+    const won = v.winner === myT;
+    waitScreen(`<div class="end"><h2>${won ? 'Ganhou.' : 'Perdeu.'}</h2></div><p>${n === 4 ? 'Nós' : 'Você'} ${v.sc[myT]} × ${v.sc[opT]} ${n === 4 ? 'eles' : them}</p>${mode === 'guest' ? '<p>Esperando quem criou a mesa começar outra…</p>' : '<button class="big pri" id="wAgain">Jogar de novo</button>'}<button class="big sec" id="wBack">Sair da mesa</button>`);
+    if ($('wAgain')) $('wAgain').onclick = () => { waitScreen(''); doAct({ t: 'again' }); };
+    $('wBack').onclick = leave;
+  } else if ($('wait').querySelector('.end')) waitScreen('');
+}
+
+$('hand').addEventListener('click', (e) => {
+  const b = e.target.closest('button.card'); if (!b || b.disabled || !V) return;
+  const i = +b.dataset.i;
+  if (sel === i) { sel = -1; doAct({ t: 'play', i }); return; }
+  sel = i; render(V);
+});
+$('acts').addEventListener('click', (e) => {
+  const b = e.target.closest('button.act'); if (!b || b.disabled) return;
+  const a = b.dataset.a;
+  if (a === 'play' && sel >= 0) { const i = sel; sel = -1; doAct({ t: 'play', i }); }
+  else if (a === 'truco') doAct({ t: 'truco' });
+  else if (a === 'ok') doAct({ t: 'resp', r: 'ok' });
+  else if (a === 'run') doAct({ t: 'resp', r: 'run' });
+  else if (a === 'up') doAct({ t: 'resp', r: 'up' });
+  else if (a === 'oplay') doAct({ t: 'onze', r: 'play' });
+  else if (a === 'orun') doAct({ t: 'onze', r: 'run' });
+});
+
+// --- menu ---
+$('btnMenu').onclick = () => {
+  const v = V && V.v ? V.v : variant;
+  const n = V && V.n ? V.n : players;
+  const gone = mode === 'host' && G ? seats.map((x, i) => (x && !present(x) && !G.bots[i] ? i : -1)).filter((i) => i >= 0) : [];
+  const s = $('sheet');
+  s.innerHTML = `<div class="in"><h2>Truco ${v}${n === 4 ? ' em duplas' : ''}</h2><ul>${v === 'mineiro'
+    ? '<li>Manilhas fixas, da mais forte: 4♣ (zap), 7♥, A♠ (espadilha), 7♦.</li><li>Depois: 3, 2, A, K, J, Q, 7, 6, 5, 4.</li><li>Mão vale 2. Truco 4, seis 6, nove 10, doze 12.</li><li>Mão de dez: quem tem 10 vê as cartas e decide se joga valendo 4 ou corre e dá 2. Sem truco.</li>'
+    : '<li>A carta virada define a manilha: a seguinte na ordem 4, 5, 6, 7, Q, J, K, A, 2, 3.</li><li>Entre manilhas: ♣ > ♥ > ♠ > ♦.</li><li>Mão vale 1. Truco 3, seis 6, nove 9, doze 12.</li><li>Mão de onze: quem tem 11 vê as cartas e decide se joga valendo 3 ou corre e dá 1. Sem truco.</li>'}
+    ${n === 4 ? '<li>Duplas: seu parceiro fica à sua frente. Qualquer um da dupla pode pedir, aceitar, aumentar ou correr.</li><li>Na mão de onze/dez, a dupla na beira vê as cartas uma da outra.</li><li>Se as maiores cartas da rodada forem de duplas diferentes, a rodada empata.</li>' : ''}
+    <li>Correr de um pedido dá ao outro lado o valor que a mão já tinha.</li><li>Empatou a primeira, quem fizer a segunda leva. Empatou depois, leva quem fez a primeira.</li><li>Os dois lados na beira do jogo: mão de ferro, com as cartas cobertas.</li><li>Carta com bolinha roxa é manilha.</li></ul>
+    ${gone.map((i) => `<button class="big sec" data-sub="${i}">Pôr o computador no lugar de ${esc(G.names[i])}</button>`).join('')}
+    <button class="big sec" id="sClose">Voltar ao jogo</button><button class="big sec" id="sLeave" style="color:var(--lose)">Sair da mesa</button></div>`;
+  s.classList.remove('hide');
+  $('sClose').onclick = () => s.classList.add('hide');
+  $('sLeave').onclick = leave;
+  s.querySelectorAll('[data-sub]').forEach((b) => b.onclick = () => { const i = +b.dataset.sub; if (G) { G.bots[i] = true; hostBanner(); changed(); } s.classList.add('hide'); });
+  s.onclick = (e) => { if (e.target === s) s.classList.add('hide'); };
+};
+}
+</script>
+</body>
+</html>
