@@ -85,9 +85,15 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
 
 <style>
 #game{height:100dvh;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top);background:#000;position:relative;overflow:hidden}
-.bar{display:flex;align-items:center;justify-content:space-between;padding:12px 18px 0}
+.bar{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:12px 18px 0}
+.bar > .circ{justify-self:start}
+.bar-tools{display:flex;align-items:center;justify-content:flex-end;gap:8px}
 .circ{width:48px;height:48px;border-radius:50%;background:#1c1c1e;display:grid;place-items:center;position:relative;font-weight:600;font-size:15px;flex:none}
 .circ svg{position:absolute;inset:0;transform:rotate(-90deg)}
+.circ.mute{width:40px;height:40px}
+.circ.mute .off{display:none}
+.circ.mute[aria-pressed="true"] .on{display:none}
+.circ.mute[aria-pressed="true"] .off{display:block}
 .score{text-align:center}
 .score b{font-size:21px;font-weight:600;letter-spacing:-.01em}
 .score small{display:block;font-size:12px;color:var(--mut)}
@@ -141,6 +147,12 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
 .card.lost{opacity:.45}
 .card.drop{animation:drop .28s ease-out}
 @keyframes drop{from{opacity:0;scale:.85}}
+.hand .card{touch-action:none;-webkit-touch-callout:none}
+.hand .card:not(:disabled){cursor:grab}
+.hand .card.lift-src{opacity:.32}
+button.card.drag{position:fixed;margin:0;z-index:45;pointer-events:none;touch-action:none;box-shadow:0 22px 46px rgba(0,0,0,.72),0 0 0 2px #fff;transition:transform .12s ease,box-shadow .12s ease}
+.cross.hot{border-radius:22px;background:rgba(143,124,255,.08);box-shadow:0 0 0 2px rgba(179,166,255,.7),0 0 26px rgba(143,124,255,.22)}
+.cross.hot.over{background:rgba(143,124,255,.16);box-shadow:0 0 0 2px #fff,0 0 30px rgba(143,124,255,.38)}
 </style>
 <style>
 .panel{background:var(--panel);border-radius:44px 44px 0 0;padding:0 18px max(18px,env(safe-area-inset-bottom));position:relative}
@@ -194,7 +206,10 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
   <div class="bar">
     <div class="circ" aria-label="Pontos"><svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="21" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" id="ringArc" stroke-dasharray="132" stroke-dashoffset="132"/></svg><span id="ringTxt">0</span></div>
     <div class="score"><b id="scoreTxt">0 × 0</b><small id="scoreSub">até 12</small></div>
-    <button class="circ" id="btnMenu" aria-label="Menu"><svg viewBox="0 0 48 48" style="transform:none"><g fill="#fff"><circle cx="20" cy="20" r="2.6"/><circle cx="28" cy="20" r="2.6"/><circle cx="20" cy="28" r="2.6"/><circle cx="28" cy="28" r="2.6"/></g></svg></button>
+    <div class="bar-tools">
+      <button class="circ mute" id="btnMute" aria-label="Silenciar" aria-pressed="false"><svg class="on" viewBox="0 0 48 48" style="transform:none" aria-hidden="true"><path fill="#fff" d="M19.5 19h-3.2v10h3.2l6.6 4.7V14.3L19.5 19z"/><path fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" d="M30.2 20.4a5.2 5.2 0 0 1 0 7.2"/><path fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" d="M33.6 17a9.2 9.2 0 0 1 0 14"/></svg><svg class="off" viewBox="0 0 48 48" style="transform:none" aria-hidden="true"><path fill="#fff" d="M19.5 19h-3.2v10h3.2l6.6 4.7V14.3L19.5 19z"/><path fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" d="M30 21.5l8 8M38 21.5l-8 8"/></svg></button>
+      <button class="circ" id="btnMenu" aria-label="Menu"><svg viewBox="0 0 48 48" style="transform:none"><g fill="#fff"><circle cx="20" cy="20" r="2.6"/><circle cx="28" cy="20" r="2.6"/><circle cx="20" cy="28" r="2.6"/><circle cx="28" cy="28" r="2.6"/></g></svg></button>
+    </div>
   </div>
   <div class="top">
     <div class="who" id="topWho"></div>
@@ -244,7 +259,9 @@ $('nick').value = store.get('truco.n') || '';
 let mode = null;          // 'bot' | 'host' | 'guest'
 let G = null;             // partida (treino e anfitrião)
 let V = null;             // visão na tela
-let sel = -1, handKey = '', lastFx = 0, fxInit = false, lastTblKey = '';
+let sel = -1, handKey = '', lastFx = 0, fxInit = false, lastTblKey = '', lastTblCount = 0, tblReady = false, fxToken = 0, fxTimer = null;
+let drag = null, skipDrop = false;
+let audioCtx = null, muted = store.get('truco.mute') === '1';
 let room = null, net = null, myPeer = null;
 let seats = [], peersNow = new Map(), acks = {}, tableCode = '', tableN = 2, tableV = 'paulista';
 let hb = null, advTimer = null, botTimer = null;
@@ -295,7 +312,13 @@ setNet(false, 'Conectando…');
   }
 })();
 
-function showGame() { $('lobby').classList.add('hide'); $('game').classList.remove('hide'); }
+function showGame() {
+  // #game fica display:none no lobby. Se o anúncio anterior ainda estiver no DOM,
+  // a animação CSS recomeça ao abrir a mesa — inclusive "Vai jogar valendo 4".
+  if (!fxInit) $('flash').innerHTML = '';
+  $('lobby').classList.add('hide');
+  $('game').classList.remove('hide');
+}
 function showLobby() { $('game').classList.add('hide'); $('lobby').classList.remove('hide'); }
 function waitScreen(html) { const w = $('wait'); if (html) { w.innerHTML = html; w.classList.remove('hide'); } else { w.innerHTML = ''; w.classList.add('hide'); } }
 function banner(t) { const b = $('banner'); if (t) { b.textContent = t; b.classList.remove('hide'); } else b.classList.add('hide'); }
@@ -306,7 +329,13 @@ function cleanup() {
   if (net) { try { net.leave(); } catch {} }
   net = null; G = null; V = null; mode = null; hostPeer = null; pendingAct = null; lastViewKey = '';
   seats = []; peersNow = new Map(); acks = {};
-  sel = -1; handKey = ''; lastFx = 0; fxInit = false; lastTblKey = '';
+  sel = -1; handKey = ''; lastFx = 0; fxInit = false; lastTblKey = ''; lastTblCount = 0; tblReady = false;
+  if (drag) { if (drag.ghost) drag.ghost.remove(); drag = null; }
+  document.querySelectorAll('button.card.drag, button.card.parked').forEach((n) => n.remove());
+  $('cross').classList.remove('hot', 'over');
+  fxToken++;
+  clearTimeout(fxTimer);
+  $('flash').innerHTML = '';
   banner(''); waitScreen(''); $('sheet').classList.add('hide');
 }
 function leave() { cleanup(); showLobby(); }
@@ -562,6 +591,14 @@ const idle = (label) => btn('x', label, 'truco', '', 1) + btn('x', 'Jogar', 'pla
 
 function render(v) {
   V = v;
+  let flyingBack = null;
+  if (drag && !drag.committing) {
+    flyingBack = drag.moved ? drag.ghost : null;
+    abortDrag(!!drag.moved);
+  }
+  const hadParked = !!document.querySelector('button.card.parked');
+  document.querySelectorAll('button.card.parked').forEach((n) => { if (n !== flyingBack) n.remove(); });
+  if (!drag) $('cross').classList.remove('hot', 'over');
   const n = v.n, me = v.me, myT = me % 2, opT = 1 - myT, gm = manOf(v);
   const nm = (p) => (p === me ? 'Você' : esc(v.names[p]));
   const rel = (p) => (p - me + n) % n;
@@ -600,6 +637,10 @@ function render(v) {
   // mesa
   const tk = v.table.map((t) => t.p + ':' + (t.c.r * 4 + t.c.s)).join(',') + '|' + v.rounds.length;
   const prevKey = lastTblKey; lastTblKey = tk;
+  const arriving = v.table.length;
+  if (tblReady && arriving > lastTblCount) playCardSound();
+  lastTblCount = arriving;
+  tblReady = true;
   $('cross').className = 'cross' + (n === 2 ? ' two' : '');
   $('cross').innerHTML = v.table.map((t, i) => {
     let cls = 'md';
@@ -608,7 +649,7 @@ function render(v) {
       const top = T.power(gm, t.c) === best;
       cls += v.roundW === -1 ? (top ? '' : ' lost') : top && t.p % 2 === v.roundW ? ' won' : ' lost';
     }
-    if (tk !== prevKey && i === v.table.length - 1) cls += ' drop';
+    if (tk !== prevKey && i === v.table.length - 1 && !skipDrop && !hadParked) cls += ' drop';
     return `<div class="pos ${posOf(t.p)}">${cardHTML(t.c, cls, gm)}</div>`;
   }).join('');
 
@@ -659,7 +700,7 @@ function render(v) {
     st = v.roundW === -1 ? 'Rodada empatada.' : v.roundW === myT ? (n === 4 ? `${nm(v.roundTop)} fez a rodada pra vocês.` : 'Você fez a rodada.') : `${nm(v.roundTop)} fez a rodada.`;
     acts = idle(nextCall);
   } else if (myTurn) {
-    st = v.ferro ? '<b>Mão de ferro:</b> ninguém vê as cartas. Escolha uma.' : sel < 0 ? 'Sua vez. Toque numa carta.' : 'Toque de novo na carta ou em Jogar.';
+    st = v.ferro ? '<b>Mão de ferro:</b> ninguém vê as cartas. Escolha uma.' : sel < 0 ? 'Sua vez. Toque numa carta ou arraste até a mesa.' : 'Toque de novo, em Jogar, ou arraste até a mesa.';
     acts = btn('truco', nextCall, 'truco', v.canTruco ? 'hot' : '', !v.canTruco) + btn('play', 'Jogar', 'play', 'wht', sel < 0) + btn('x', 'Correr', 'run', '', 1);
   } else {
     st = `Vez de <b>${nm(v.turn)}</b>…`;
@@ -669,12 +710,19 @@ function render(v) {
   $('acts').innerHTML = acts;
 
   // anúncio grande
-  if (!fxInit) { fxInit = true; lastFx = v.fx ? v.fx.id : 0; if (v.fx && v.fx.kind === 'info') lastFx = -1; }
+  if (!fxInit) {
+    fxInit = true;
+    if (v.fx && v.fx.kind === 'info') lastFx = -1;
+    else { lastFx = v.fx ? v.fx.id : 0; $('flash').innerHTML = ''; }
+  }
   if (v.fx && v.fx.id !== lastFx) {
     lastFx = v.fx.id;
     const by = v.fx.by >= 0 && v.fx.by !== me && v.fx.kind !== 'info' ? `<small>${esc(v.names[v.fx.by])}</small>` : '';
     const fl = $('flash'); fl.innerHTML = ''; void fl.offsetWidth;
+    const token = ++fxToken;
     fl.innerHTML = `<span class="${v.fx.kind}">${by}${esc(v.fx.text)}</span>`;
+    clearTimeout(fxTimer);
+    fxTimer = setTimeout(() => { if (token === fxToken) fl.innerHTML = ''; }, 1500);
     try { if (navigator.vibrate && v.fx.by >= 0 && v.fx.by % 2 !== myT) navigator.vibrate(60); } catch {}
   }
 
@@ -685,6 +733,229 @@ function render(v) {
     $('wBack').onclick = leave;
   } else if ($('wait').querySelector('.end')) waitScreen('');
 }
+
+// --- som da carta na mesa (Web Audio: o servidor não entrega arquivos novos) ---
+function audioContext() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  if (!audioCtx) audioCtx = new AC();
+  return audioCtx;
+}
+function unlockAudio() {
+  const ctx = audioContext();
+  if (!ctx) return;
+  if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+  if (ctx.__unlocked) return;
+  try {
+    const buf = ctx.createBuffer(1, 1, ctx.sampleRate || 22050);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    src.start(0);
+    ctx.__unlocked = true;
+  } catch {}
+}
+function playCardSound() {
+  if (muted) return;
+  const ctx = audioContext();
+  if (!ctx) return;
+  if (ctx.state === 'suspended') {
+    ctx.resume().then(() => { if (!muted && ctx.state === 'running') playCardSoundNow(ctx); }).catch(() => {});
+    return;
+  }
+  playCardSoundNow(ctx);
+}
+function playCardSoundNow(ctx) {
+  const t = ctx.currentTime;
+  const dur = 0.07;
+  const n = Math.max(1, Math.floor(ctx.sampleRate * dur));
+  const buffer = ctx.createBuffer(1, n, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < n; i++) data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 2.4);
+  const noise = ctx.createBufferSource();
+  noise.buffer = buffer;
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.frequency.setValueAtTime(1700, t);
+  bp.frequency.exponentialRampToValueAtTime(850, t + dur);
+  bp.Q.value = 0.65;
+  const ng = ctx.createGain();
+  ng.gain.setValueAtTime(0.15, t);
+  ng.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  noise.connect(bp); bp.connect(ng); ng.connect(ctx.destination);
+  noise.start(t); noise.stop(t + dur + 0.02);
+  const osc = ctx.createOscillator();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(150, t);
+  osc.frequency.exponentialRampToValueAtTime(52, t + 0.09);
+  const og = ctx.createGain();
+  og.gain.setValueAtTime(0.1, t);
+  og.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+  osc.connect(og); og.connect(ctx.destination);
+  osc.start(t); osc.stop(t + 0.11);
+}
+function applyMute() {
+  const b = $('btnMute');
+  b.setAttribute('aria-pressed', muted ? 'true' : 'false');
+  b.setAttribute('aria-label', muted ? 'Ativar sons' : 'Silenciar');
+}
+applyMute();
+$('btnMute').onclick = () => {
+  unlockAudio();
+  muted = !muted;
+  store.set('truco.mute', muted ? '1' : '0');
+  applyMute();
+};
+document.addEventListener('pointerdown', unlockAudio, { capture: true });
+
+// --- arrastar a carta até a mesa ---
+const DRAG_SLOP = 14;
+function canDrag(v) { return !!(v && v.phase === 'play' && !v.pending && v.turn === v.me); }
+function clearDrop() { $('cross').classList.remove('hot', 'over'); }
+function overTable(x, y) {
+  const hand = $('hand').getBoundingClientRect();
+  if (y >= hand.top - 8) return false;
+  const r = $('cross').getBoundingClientRect();
+  const pad = 32;
+  return x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad;
+}
+function landingBox() {
+  const r = $('cross').getBoundingClientRect();
+  const short = window.matchMedia('(max-height:720px)').matches;
+  const w = short ? 58 : 66, h = short ? 82 : 94;
+  return { left: r.left + r.width / 2 - w / 2, top: r.bottom - h, w, h };
+}
+function afterMotion(el, done) {
+  let called = false;
+  const start = performance.now();
+  const fin = () => { if (called) return; called = true; el.removeEventListener('transitionend', onEnd); done(); };
+  const onEnd = (e) => {
+    if (e.target !== el || e.propertyName !== 'left' || performance.now() - start < 40) return;
+    fin();
+  };
+  el.addEventListener('transitionend', onEnd);
+  setTimeout(fin, 360);
+}
+function flyGhost(g, box, done) {
+  g.style.transition = 'left .2s ease, top .2s ease, width .2s ease, height .2s ease, transform .2s ease';
+  g.style.left = box.left + 'px';
+  g.style.top = box.top + 'px';
+  g.style.width = box.w + 'px';
+  g.style.height = box.h + 'px';
+  g.style.transform = 'translateY(0) scale(1) rotate(0deg)';
+  afterMotion(g, done);
+}
+function swallowNextClick() {
+  const stop = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    document.removeEventListener('click', stop, true);
+  };
+  document.addEventListener('click', stop, true);
+  // O clique fantasma do arraste sai na sequência do pointerup. Um toque de verdade vem depois.
+  setTimeout(() => document.removeEventListener('click', stop, true), 60);
+}
+function abortDrag(animate) {
+  const d = drag;
+  if (!d) return;
+  drag = null;
+  clearDrop();
+  if (d.el && d.el.isConnected) d.el.classList.remove('lift-src');
+  try { if (d.el) d.el.releasePointerCapture(d.pointerId); } catch {}
+  if (!d.moved) { if (d.ghost) d.ghost.remove(); return; }
+  swallowNextClick();
+  if (animate && d.ghost) flyGhost(d.ghost, { left: d.left, top: d.top, w: d.w, h: d.h }, () => d.ghost && d.ghost.remove());
+  else if (d.ghost) d.ghost.remove();
+}
+function startGhost(d) {
+  const g = d.el.cloneNode(true);
+  g.classList.add('drag');
+  g.classList.remove('sel');
+  g.setAttribute('aria-hidden', 'true');
+  g.tabIndex = -1;
+  g.style.left = d.left + 'px';
+  g.style.top = d.top + 'px';
+  g.style.width = d.w + 'px';
+  g.style.height = d.h + 'px';
+  g.style.margin = '0';
+  document.body.appendChild(g);
+  d.ghost = g;
+  d.el.classList.add('lift-src');
+  $('cross').classList.add('hot');
+  requestAnimationFrame(() => {
+    if (drag === d && g.isConnected) g.style.transform = 'translateY(-14px) scale(1.07) rotate(-2deg)';
+  });
+}
+function moveGhost(d, x, y) {
+  const g = d.ghost;
+  if (!g) return;
+  const tilt = Math.max(-10, Math.min(10, (x - d.x0) / 12));
+  g.style.left = (x - d.grabX) + 'px';
+  g.style.top = (y - d.grabY) + 'px';
+  g.style.transform = `translateY(-14px) scale(1.07) rotate(${tilt}deg)`;
+  const over = overTable(x, y);
+  d.over = over;
+  $('cross').classList.toggle('over', over);
+}
+function commitDrag(d) {
+  d.committing = true;
+  swallowNextClick();
+  const finish = () => {
+    const before = V && V.table ? V.table.length : 0;
+    sel = -1;
+    if (drag === d) drag = null;
+    clearDrop();
+    skipDrop = true;
+    doAct({ t: 'play', i: d.i });
+    skipDrop = false;
+    const after = V && V.table ? V.table.length : before;
+    if (d.el && d.el.isConnected) d.el.classList.remove('lift-src');
+    if (after > before) { if (d.ghost) d.ghost.remove(); }
+    else if (d.ghost) d.ghost.classList.add('parked');
+  };
+  if (d.ghost) flyGhost(d.ghost, landingBox(), finish);
+  else finish();
+}
+$('hand').addEventListener('pointerdown', (e) => {
+  if (drag) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  const b = e.target.closest('button.card');
+  if (!b || b.disabled || !canDrag(V)) return;
+  const rect = b.getBoundingClientRect();
+  const w = b.offsetWidth, h = b.offsetHeight;
+  const left = rect.left + rect.width / 2 - w / 2;
+  const top = rect.top + rect.height / 2 - h / 2;
+  drag = {
+    pointerId: e.pointerId, i: +b.dataset.i, el: b, x0: e.clientX, y0: e.clientY,
+    grabX: e.clientX - left, grabY: e.clientY - top, left, top, w, h,
+    moved: false, committing: false, over: false, ghost: null,
+  };
+  try { b.setPointerCapture(e.pointerId); } catch {}
+});
+document.addEventListener('pointermove', (e) => {
+  if (!drag || e.pointerId !== drag.pointerId || drag.committing) return;
+  const dx = e.clientX - drag.x0, dy = e.clientY - drag.y0;
+  if (!drag.moved) {
+    if (dx * dx + dy * dy < DRAG_SLOP * DRAG_SLOP) return;
+    if (!canDrag(V) || drag.el.disabled) { abortDrag(false); return; }
+    drag.moved = true;
+    startGhost(drag);
+  }
+  e.preventDefault();
+  moveGhost(drag, e.clientX, e.clientY);
+}, { passive: false });
+document.addEventListener('touchmove', (e) => { if (drag && drag.moved) e.preventDefault(); }, { passive: false });
+function endPointer(e, cancel) {
+  if (!drag || e.pointerId !== drag.pointerId || drag.committing) return;
+  const d = drag;
+  try { d.el.releasePointerCapture(d.pointerId); } catch {}
+  if (!d.moved) { drag = null; return; }
+  if (!cancel && d.over && canDrag(V)) commitDrag(d);
+  else abortDrag(true);
+}
+document.addEventListener('pointerup', (e) => endPointer(e, false));
+document.addEventListener('pointercancel', (e) => endPointer(e, true));
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && drag && !drag.committing) abortDrag(true); });
 
 $('hand').addEventListener('click', (e) => {
   const b = e.target.closest('button.card'); if (!b || b.disabled || !V) return;
