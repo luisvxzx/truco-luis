@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -30,12 +31,36 @@ function cleanPresence(value) {
   return out;
 }
 
-function snapshot(room) {
+// O id de conexão e o cid dão direito à cadeira (e às cartas) de quem os apresenta.
+// Por isso cada um só vê o próprio id; os outros aparecem com um id público,
+// e só o anfitrião recebe o cid dos convidados.
+function snapshot(room, viewer) {
+  const isHost = viewer.id === room.hostId;
   const peers = [];
   for (const peer of room.peers.values()) {
-    peers.push({ peer: peer.id, presence: peer.presence });
+    const mine = peer === viewer;
+    let presence = peer.presence;
+    if (presence && !mine && !isHost) {
+      const { cid, ...rest } = presence;
+      presence = rest;
+    }
+    peers.push({ peer: mine ? peer.id : peer.pub, presence });
   }
   return peers;
+}
+
+// Só existe um anfitrião por mesa: o primeiro a se apresentar.
+function setPresence(room, peer, value) {
+  const presence = cleanPresence(value);
+  if (!presence) return false;
+  if (presence.r === 'h') {
+    if (room.hostId && room.hostId !== peer.id) return false;
+    room.hostId = peer.id;
+  } else if (room.hostId === peer.id) {
+    room.hostId = null;
+  }
+  peer.presence = presence;
+  return true;
 }
 
 export function start(options = {}) {
@@ -95,8 +120,7 @@ export function start(options = {}) {
   }
 
   function broadcastPeers(room) {
-    const msg = { op: 'peers', peers: snapshot(room) };
-    for (const peer of room.peers.values()) safeSend(peer.ws, msg);
+    for (const peer of room.peers.values()) safeSend(peer.ws, { op: 'peers', peers: snapshot(room, peer) });
   }
 
   function dropRoomLater(room) {
@@ -152,16 +176,22 @@ export function start(options = {}) {
           return;
         }
         let next = rooms.get(roomName);
+        if (msg.create === true && next && next.hostId !== peerId && (next.hostId || next.peers.size > 0)) {
+          safeSend(ws, { op: 'err', code: 'taken', message: 'código em uso' });
+          ws.close(4001, 'taken');
+          return;
+        }
         if (!next) {
           if (rooms.size >= MAX_ROOMS) {
             safeSend(ws, { op: 'err', code: 'busy', message: 'muitas mesas' });
             ws.close(4001, 'busy');
             return;
           }
-          next = { id: roomName, peers: new Map(), emptyTimer: null, lastActive: now };
+          next = { id: roomName, peers: new Map(), hostId: null, emptyTimer: null, lastActive: now };
           rooms.set(roomName, next);
         }
         clearTimeout(next.emptyTimer);
+        if (msg.create === true) next.hostId = peerId;
         let slot = next.peers.get(peerId);
         if (!slot && liveCount(next) >= MAX_PEERS) {
           safeSend(ws, { op: 'err', code: 'full', message: 'mesa cheia' });
@@ -172,18 +202,17 @@ export function start(options = {}) {
           slot.ws.close(4000, 'replaced');
         }
         if (!slot) {
-          slot = { id: peerId, ws: null, presence: null, grace: null };
+          slot = { id: peerId, pub: randomBytes(8).toString('hex'), ws: null, presence: null, grace: null };
           next.peers.set(peerId, slot);
         }
         clearTimeout(slot.grace);
         slot.grace = null;
         slot.ws = ws;
-        const presence = cleanPresence(msg.presence);
-        if (presence) slot.presence = presence;
+        setPresence(next, slot, msg.presence);
         ws.room = next;
         ws.peer = slot;
         next.lastActive = now;
-        safeSend(ws, { op: 'hello', peer: peerId, peers: snapshot(next) });
+        safeSend(ws, { op: 'hello', peer: peerId, peers: snapshot(next, slot) });
         broadcastPeers(next);
         return;
       }
@@ -192,11 +221,7 @@ export function start(options = {}) {
       room.lastActive = now;
 
       if (msg.op === 'presence') {
-        const presence = cleanPresence(msg.presence);
-        if (presence) {
-          peer.presence = presence;
-          broadcastPeers(room);
-        }
+        if (setPresence(room, peer, msg.presence)) broadcastPeers(room);
         safeSend(ws, { op: 'presence_ok', req: msg.req ?? null });
         return;
       }
@@ -207,13 +232,16 @@ export function start(options = {}) {
         let encoded;
         try { encoded = JSON.stringify(msg.data); } catch { return; }
         if (encoded.length > MAX_DATA) return;
-        const out = JSON.stringify({ op: 'msg', event: msg.event, from: peer.id, data: msg.data });
-        for (const other of room.peers.values()) {
-          if (other.id === peer.id) continue;
-          if (other.ws && other.ws.readyState === 1) {
-            try { other.ws.send(out); } catch { /* ignore */ }
-          }
+        // Jogadas vão só para o anfitrião; cada visão da partida, só para o seu dono.
+        let target = null;
+        let data = msg.data;
+        if (msg.event === 'act') {
+          target = room.peers.get(room.hostId);
+        } else if (peer.id === room.hostId) {
+          for (const other of room.peers.values()) if (other.pub === data.gp) target = other;
+          if (target) data = { ...data, gp: target.id };
         }
+        if (target && target !== peer) safeSend(target.ws, { op: 'msg', event: msg.event, from: peer.pub, data });
         return;
       }
 
