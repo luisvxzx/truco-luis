@@ -6,8 +6,8 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/rooms.test.js test/page.test.js",
-    "test:browser": "node test/browser.test.js"
+    "test": "node --test test/engine.test.js test/rooms.test.js",
+    "test:browser": "node --test test/browser.test.js"
   },
   "engines": {
     "node": ">=20"

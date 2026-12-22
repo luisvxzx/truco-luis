@@ -199,7 +199,10 @@ button.card.drag{position:fixed;margin:0;z-index:45;pointer-events:none;touch-ac
 .center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;gap:14px;z-index:15;background:#000;overflow-y:auto}
 .center .codebig{font-size:64px;font-weight:700;letter-spacing:.12em;line-height:1}
 .center p{color:var(--mut);margin:0;max-width:32ch}
+.center{justify-content:safe center}
+.center>*{flex:none}
 .center .big{max-width:340px}
+.duo{display:grid;grid-template-columns:1fr 1fr;gap:10px;width:100%;max-width:340px}
 .banner{position:absolute;left:16px;right:16px;top:calc(env(safe-area-inset-top) + 70px);background:#3a2a10;color:#ffd38a;border-radius:14px;padding:10px 14px;font-size:14px;text-align:center;z-index:12}
 .end h2{font-size:44px;letter-spacing:-.04em;margin:0}
 .seats{display:grid;grid-template-columns:1fr 1fr;gap:10px;width:100%;max-width:340px}
@@ -317,7 +320,8 @@ setNet(false, 'Conectando…');
     const res = await fetch('/health', { cache: 'no-store' });
     if (!res.ok || !window.TrucoRooms) throw new Error('offline');
     room = window.TrucoRooms;
-    setNet(true, 'Crie a mesa e mande o código pra galera, ou digite o código que te passaram.');
+    setNet(true, 'Crie a mesa e mande o convite pra galera, ou digite o código que te passaram.');
+    openInvite();
   } catch {
     room = null;
     setNet(false, 'Não consegui conectar ao servidor das mesas. Recarregue a página. Enquanto isso, dá pra treinar contra o computador.');
@@ -351,7 +355,10 @@ function cleanup() {
   $('flash').innerHTML = '';
   banner(''); waitScreen(''); $('sheet').classList.add('hide');
 }
-function leave() { cleanup(); showLobby(); }
+function leave() {
+  cleanup(); showLobby();
+  if (location.search) history.replaceState(null, '', location.pathname); // saiu: o convite do link já era
+}
 
 // --- treino contra o computador ---
 $('btnBot').onclick = () => {
@@ -366,16 +373,25 @@ $('btnBot').onclick = () => {
 function seatName(s) { return s ? (s.bot ? 'Computador' : s.name) : ''; }
 function present(s) { return !!s && (s.me || s.bot || peersNow.has(s.peer)); }
 
+// Sorteia um código; se já houver mesa com ele, tenta outro.
+async function openTable() {
+  for (let tries = 0; ; tries++) {
+    tableCode = String(Math.floor(1000 + Math.random() * 9000));
+    try { return await room.join('truco-' + tableCode, { create: true }); }
+    catch (e) { if (!e || e.code !== 'taken' || tries >= 9) throw e; }
+  }
+}
+const inviteURL = () => `${location.origin}/?mesa=${tableCode}`;
+
 $('btnCreate').onclick = async () => {
   if (!room) return;
   cleanup(); mode = 'host'; epoch = Date.now();
   tableN = players; tableV = variant;
   const name = nick();
-  tableCode = String(Math.floor(1000 + Math.random() * 9000));
   seats = Array.from({ length: tableN }, (_, i) => (i === 0 ? { me: true, name } : null));
   showGame();
   waitScreen('<p>Abrindo a mesa…</p>');
-  try { net = await room.join('truco-' + tableCode); }
+  try { net = await openTable(); }
   catch (e) { waitScreen('<p>Não consegui abrir a mesa. Tente de novo.</p><button class="big sec" id="wBack">Voltar</button>'); $('wBack').onclick = leave; return; }
   try { await net.presence({ r: 'h', n: name }); } catch {}
   net.onPeers(onHostPeers);
@@ -393,9 +409,10 @@ function onHostPeers(ch) {
     const nm = clean(pr.n, 'Amigo');
     const s = seats.findIndex((x) => x && x.cid === pc);
     if (s >= 0) {
+      if (G) G.bots[s] = false; // voltou: o computador devolve a cadeira
       if (seats[s].peer !== peer || seats[s].name !== nm) {
         seats[s].peer = peer; seats[s].name = nm;
-        if (G) { G.names[s] = nm; G.bots[s] = false; }
+        if (G) G.names[s] = nm;
       }
     } else if (!G) {
       const free = seats.findIndex((x) => x === null);
@@ -485,12 +502,16 @@ function renderHostLobby() {
   const tap = (i) => i > 0 && (seats[i] === null || (seats[i] && seats[i].bot));
   const four = tableN === 4;
   waitScreen(`<p>Código da mesa</p><div class="codebig">${tableCode}</div>
-    <p>${four ? 'Mande o código pros outros três. Cada um abre este jogo, digita o código e toca em Entrar. Quem fica na mesma dupla joga de frente.' : 'Mande esse código pro seu amigo. Ele abre este mesmo jogo, digita o código e toca em Entrar.'}</p>
+    <p>${four ? 'Convide os outros três pelo link, ou passe o código pra digitarem na tela inicial. Quem fica na mesma dupla joga de frente.' : 'Convide seu amigo pelo link, ou passe o código pra ele digitar na tela inicial.'}</p>
     ${four ? seatsHTML(list, 0, tap) : ''}
     <p style="font-size:13px">Truco ${tableV} · ${four ? (ready ? 'mesa completa' : 'toque numa cadeira vazia pra pôr o computador') : 'aguardando…'}</p>
     ${four ? `<button class="big pri" id="wStart" ${ready ? '' : 'disabled'}>Começar</button>` : ''}
-    <button class="big sec" id="wCopy">Copiar código</button><button class="big sec" id="wBack">Cancelar</button>`);
-  $('wCopy').onclick = () => { try { navigator.clipboard.writeText(tableCode).then(() => { $('wCopy').textContent = 'Copiado'; }, () => {}); } catch {} };
+    <button class="big ${four && ready ? 'sec' : 'pri'}" id="wInvite">Convidar pelo WhatsApp</button><div class="duo"><button class="big sec" id="wCopy">Copiar link</button><button class="big sec" id="wBack">Cancelar</button></div>`);
+  $('wCopy').onclick = () => { try { navigator.clipboard.writeText(inviteURL()).then(() => { $('wCopy').textContent = 'Copiado'; }, () => {}); } catch {} };
+  $('wInvite').onclick = () => {
+    const text = `Bora um truco? Entra na minha mesa (${tableCode}): ${inviteURL()}`;
+    window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank', 'noopener');
+  };
   $('wBack').onclick = leave;
   if ($('wStart')) $('wStart').onclick = startHost;
   $('wait').querySelectorAll('.seat').forEach((b) => b.onclick = () => {
@@ -502,6 +523,16 @@ function renderHostLobby() {
 }
 
 // --- convidado ---
+// Link de convite (?mesa=1234): quem já tem nome entra direto; quem não tem, só digita o nome.
+function openInvite() {
+  const code = new URLSearchParams(location.search).get('mesa');
+  if (mode || !/^\d{4}$/.test(code || '')) return;
+  $('code').value = code;
+  if (clean($('nick').value, '')) { $('btnJoin').click(); return; }
+  $('netNote').textContent = `Você foi convidado pra mesa ${code}. Digite seu nome e toque em Entrar.`;
+  $('nick').focus();
+}
+$('nick').addEventListener('keydown', (e) => { if (e.key === 'Enter' && $('code').value.length === 4 && !$('btnJoin').disabled) $('btnJoin').click(); });
 $('btnJoin').onclick = async () => {
   const code = $('code').value;
   if (!room) return;
@@ -600,8 +631,8 @@ function maybeBotHint() {
   clearTimeout(hintTimer);
   hintTimer = setTimeout(() => {
     if (!G || !advice || advice.callId !== callId || advice.suggestion) return;
-    const r = G.pending && G.pending.to < 4 && Math.random() < 0.2 ? 'up' : (Math.random() < 0.5 ? 'ok' : 'run');
-    if (applyHint(to, { t: 'hint', r })) {
+    const a = T.bot(G, to); // opina pelas próprias cartas, com o mesmo critério de quando decide
+    if (a && a.t === 'resp' && applyHint(to, { t: 'hint', r: a.r })) {
       render(withAdvice(T.view(G, 0), 0));
       sendAll();
     }

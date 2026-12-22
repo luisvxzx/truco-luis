@@ -22,7 +22,8 @@
     return proto + '//' + location.host + '/ws';
   }
 
-  function connect(roomName) {
+  function connect(roomName, opts) {
+    const create = !!(opts && opts.create);
     const self = peerId();
     let ws = null;
     let opened = false;
@@ -133,6 +134,7 @@
         return;
       }
       if (msg.op === 'err' && !opened) {
+        closed = true; // recusado pelo servidor: não adianta insistir
         const err = new Error(msg.message || 'erro');
         err.code = msg.code || 'error';
         failJoin(err);
@@ -151,7 +153,7 @@
           try { sock.close(); } catch {}
           return;
         }
-        send({ op: 'join', room: roomName, peer: self, presence });
+        send({ op: 'join', room: roomName, peer: self, presence, create: create && !opened });
       };
       sock.onerror = () => { try { sock.close(); } catch {} };
       sock.onclose = () => {
