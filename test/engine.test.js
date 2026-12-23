@@ -93,3 +93,31 @@ test('o parceiro só aconselha a ir com carta forte, sem sorteio', () => {
   assert.equal(ask([c('3', '♦')], { rounds: [0, 1], table: [{ p: 1, c: zap }] }), 'run', 'a mesa já está perdida');
   assert.equal(ask([], { rounds: [0, 1], table: [{ p: 1, c: ouros }, { p: 2, c: zap }] }), 'up', 'a carta dele já ganha a mesa');
 });
+
+test('carta coberta: só da segunda rodada em diante, perde para qualquer outra e fica em segredo', () => {
+  const G = T.newGame('mineiro', [], 2, null, []);
+  G.hands = [[c('5', '♦'), c('4', '♣'), c('3', '♦')], [c('6', '♦'), c('4', '♦'), c('5', '♠')]];
+  G.turn = 0;
+  assert.equal(T.act(G, 0, { t: 'play', i: 0, down: true }), false, 'na primeira rodada não vale');
+  assert.equal(G.hands[0].length, 3);
+  T.act(G, 0, { t: 'play', i: 0 });
+  T.act(G, 1, { t: 'play', i: 0 });
+  T.advance(G);
+  assert.equal(T.view(G, 1).canCover, true);
+  T.act(G, 1, { t: 'play', i: 0 }); // 4 de ouros, a mais fraca
+  assert.ok(T.act(G, 0, { t: 'play', i: 0, down: true })); // o zap, coberto
+  assert.equal(G.roundW, 1);
+  T.advance(G);
+  assert.equal(G.sc[1], 2);
+  for (const p of [0, 1]) assert.ok(!JSON.stringify(T.view(G, p, true)).includes(JSON.stringify(c('4', '♣'))), 'nem no treino');
+});
+
+test('todas cobertas empatam a rodada; na mão de ferro não se cobre', () => {
+  const G = T.newGame('paulista', [], 4);
+  G.rounds = [0];
+  for (let k = 0; k < 4; k++) assert.ok(T.act(G, G.turn, { t: 'play', i: 0, down: true }));
+  assert.equal(G.roundW, -1);
+  const F = T.newGame('paulista', [], 2);
+  Object.assign(F, { ferro: true, rounds: [0] });
+  assert.equal(T.act(F, F.turn, { t: 'play', i: 0, down: true }), false);
+});

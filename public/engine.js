@@ -9,6 +9,7 @@
   const team = (p) => p % 2;
 
   function power(G, c) {
+    if (c.h) return -1; // carta coberta perde para qualquer outra
     if (G.v === 'mineiro') {
       if (c.r === 0 && c.s === 3) return 13; // zap: 4 de paus
       if (c.r === 3 && c.s === 2) return 12; // 7 de copas
@@ -93,6 +94,11 @@
       G.lastRaiser !== team(p) && G.level < 4;
   }
 
+  // Carta coberta: só da segunda rodada em diante. Na mão de ferro ninguém vê as cartas, então não há o que esconder.
+  function canCover(G, p) {
+    return G.phase === 'play' && !G.pending && G.turn === p && G.rounds.length > 0 && !G.ferro;
+  }
+
   function handValue(G) { return VALUES[G.v][G.level]; }
 
   function endHand(G, w, pts, reason) {
@@ -131,8 +137,9 @@
         const i = a.i | 0;
         const h = G.hands[p];
         if (i < 0 || i >= h.length) return false;
+        if (a.down && !canCover(G, p)) return false;
         const c = h.splice(i, 1)[0];
-        G.table.push({ p, c });
+        G.table.push({ p, c: a.down ? { h: 1 } : c }); // coberta: a partida esquece qual era, ninguém fica sabendo
         if (G.table.length < G.n) {
           G.turn = (p + 1) % G.n;
         } else {
@@ -242,7 +249,7 @@
       onzeTeam: G.onzeTeam, lastRaiser: G.lastRaiser, result: G.result, winner: G.winner,
       fx: G.fx, hand, counts: G.hands.map((h) => h.length), partner,
       open: reveal && ended ? G.hands : null,
-      seq: G.seq, canTruco: canTruco(G, me),
+      seq: G.seq, canTruco: canTruco(G, me), canCover: canCover(G, me),
     };
   }
 
@@ -284,7 +291,9 @@
       if (winners.length) return { t: 'play', i: winners[0] };
       const tie = idx.find((i) => pw[i] === best);
       if (tie !== undefined && G.rounds[0] === t) return { t: 'play', i: tie };
-      return { t: 'play', i: low() };
+      const i = low();
+      if (pw[i] < best && canCover(G, p) && rnd() < 0.35) return { t: 'play', i, down: true }; // já perdeu: esconde
+      return { t: 'play', i };
     }
     if (G.rounds.length === 0 && h.length === 3) {
       const mid = idx.slice().sort((a, b) => pw[a] - pw[b])[1];
@@ -302,18 +311,18 @@
     const won = G.rounds.filter((r) => r === t).length;
     const tied = G.rounds.includes(-1);
     let lost = G.rounds.filter((r) => r === 1 - t).length;
-    let ours = -1, theirs = -1, mine = -1;
+    let ours = -1, theirs = -1, mine = -1, played = false;
     for (const x of G.table) {
       const q = power(G, x.c);
-      if (x.p === p) mine = q;
+      if (x.p === p) { mine = q; played = true; }
       if (team(x.p) === t) ours = Math.max(ours, q); else theirs = Math.max(theirs, q);
     }
     if (ours > theirs) {
       // a carta que está ganhando a mesa conta; a do parceiro, só se esta rodada pode fechar a mão
       if (ours === mine || won || tied) cards.push(ours);
-    } else if (theirs >= 0 && (mine >= 0 || !(cards[0] >= theirs))) {
+    } else if (theirs >= 0 && (played || !(cards[0] >= theirs))) {
       lost++; // não tem como ajudar nesta rodada: conta como perdida
-      if (mine < 0) cards.pop();
+      if (!played) cards.pop();
     }
     cards.sort((a, b) => b - a);
     const [a = -1, b = -1] = cards;
@@ -338,7 +347,18 @@
     return isBot(G.turn) ? G.turn : -1;
   }
 
-  const api = { RANKS, SUITS, SUIT_NAMES, VALUES, CALLS, team, power, newGame, deal, act, advance, view, bot, advise, botTurn, handWinner, canTruco };
+  // Pessoas que a mesa está esperando agora: quem tem a vez ou, num pedido, a dupla que responde.
+  function waitingFor(G) {
+    let seats = [];
+    if (G.phase === 'play' && !G.pending) seats = [G.turn];
+    else if (G.phase === 'play' || G.phase === 'onze') {
+      const tm = G.phase === 'onze' ? G.onzeTeam : 1 - G.pending.team;
+      for (let p = tm; p < G.n; p += 2) seats.push(p);
+    }
+    return seats.filter((p) => !G.bots[p]);
+  }
+
+  const api = { RANKS, SUITS, SUIT_NAMES, VALUES, CALLS, team, power, newGame, deal, act, advance, view, bot, advise, botTurn, handWinner, canTruco, waitingFor };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Truco = api;
 })(typeof window !== 'undefined' ? window : globalThis);
