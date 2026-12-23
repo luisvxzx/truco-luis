@@ -8,6 +8,7 @@ const { TrucoMatch } = globalThis;
 const CODE_RE = /^\d{4}$/;
 const PEER_RE = /^[a-f0-9]{16}$/;
 const CID_RE = /^[a-z0-9]{4,20}$/i;
+const DECK_RE = /^[a-z]{1,12}$/; // só o nome; quem não conhece o baralho mostra o clássico
 const MAX_TABLES = 5000;
 const IDLE_MS = 6 * 60 * 60 * 1000;
 
@@ -18,6 +19,8 @@ function cleanName(value) {
   const s = typeof value === 'string' ? value : '';
   return s.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, '').trim().slice(0, 14) || 'Jogador';
 }
+
+const cleanDeck = (value) => (typeof value === 'string' && DECK_RE.test(value) ? value : '');
 
 /* Uma conexão é { send(obj), close(code, reason) }.
    graceMs: tolerância a quedas curtas (recarregar a página) antes de o computador assumir.
@@ -41,7 +44,7 @@ export function createTables({ graceMs = 10_000, ownerMs = 180_000, emptyMs = 60
   function viewFor(t, i) {
     if (t.match) {
       const gone = t.seats.flatMap((s, k) => (isHuman(s) && s.away ? [k] : [])); // o computador joga por eles
-      return { ...t.match.view(i), gone };
+      return { ...t.match.view(i), gone, decks: t.seats.map((s) => s.deck || '') };
     }
     return {
       lobby: 1, n: t.n, v: t.v, code: t.code, me: i, owner: t.seats.indexOf(t.owner),
@@ -136,6 +139,7 @@ export function createTables({ graceMs = 10_000, ownerMs = 180_000, emptyMs = 60
     }
     const cid = typeof msg.cid === 'string' && CID_RE.test(msg.cid) ? msg.cid : null;
     const name = cleanName(msg.name);
+    const deck = cleanDeck(msg.deck);
     const create = msg.create === true;
     const fresh = create && msg.reopen !== true; // mesa nova; reopen é quem criou voltando para a sala de espera
     let t = tables.get(code);
@@ -167,7 +171,7 @@ export function createTables({ graceMs = 10_000, ownerMs = 180_000, emptyMs = 60
       seat.conn.send({ op: 'err', code: 'replaced' });
       seat.conn.close(4000, 'replaced');
     }
-    Object.assign(seat, { peer, cid, name, conn, away: false, left: false, timer: null });
+    Object.assign(seat, { peer, cid, name, deck, conn, away: false, left: false, timer: null });
     where.set(conn, { table: t, seat });
     t.lastActive = Date.now();
     if (t.match) {
@@ -203,6 +207,11 @@ export function createTables({ graceMs = 10_000, ownerMs = 180_000, emptyMs = 60
     t.lastActive = Date.now();
     const i = t.seats.indexOf(seat);
     if (a.t === 'ask' || a.t === 'hint' || a.t === 'say') { t.match?.act(i, a); return; }
+    if (a.t === 'deck') { // trocar de baralho não é jogada
+      const deck = cleanDeck(a.d);
+      if (deck !== seat.deck) { seat.deck = deck; broadcast(t); }
+      return;
+    }
     if (!Number.isSafeInteger(msg.id)) return;
     if (msg.id <= seat.ack) { sendTo(t, i); return; }
     seat.ack = msg.id;

@@ -18,10 +18,11 @@ let lastId = 0;
 async function client(code, n, extra = {}, to = app) {
   const ws = new WebSocket(`ws://127.0.0.1:${to.port}/ws`);
   const log = [];
+  let me = null;
   ws.on('message', (raw) => {
     const m = JSON.parse(raw);
     if (m.op !== 'ping') log.push(m);
-    else if (!me.mute) me.send({ op: 'pong' });
+    else if (!me?.mute) ws.send('{"op":"pong"}'); // o primeiro ping pode chegar antes do join
   });
   await new Promise((r) => ws.once('open', r));
   const send = (o) => ws.send(JSON.stringify(o));
@@ -30,7 +31,7 @@ async function client(code, n, extra = {}, to = app) {
     for (let i = 0; i < 300; i++) { const m = log.findLast(fn); if (m) return m; await wait(10); }
     throw new Error('mensagem não chegou: ' + fn);
   };
-  const me = {
+  me = {
     ws, log, send, until,
     state: (fn = () => true) => until((m) => m.op === 'st' && fn(m.view)).then((m) => m.view),
     view: () => log.findLast((m) => m.op === 'st')?.view,
@@ -192,6 +193,20 @@ test('códigos: em uso, inexistente, mesa cheia e mesa livre de novo', async () 
   const again = await client('2050', 5, { create: true });
   assert.equal((await again.state()).lobby, 1);
   again.send({ op: 'leave' });
+});
+
+test('cada jogador vê o baralho dos outros, e a troca no meio da partida chega para todos', async () => {
+  const a = await client('2080', 1, { create: true, n: 2, deck: 'onca' });
+  await a.state((v) => v.lobby);
+  const b = await client('2080', 2, { deck: '"><img src=x>' });
+  assert.deepEqual((await b.state((v) => !v.lobby)).decks, ['onca', ''], 'nome inválido vira o clássico');
+  const { seq } = b.view();
+  b.send({ op: 'act', a: { t: 'deck', d: 'chita' } });
+  assert.equal((await a.state((v) => v.decks?.[1] === 'chita')).seq, seq, 'não conta como jogada');
+  a.ws.terminate();
+  await b.state((v) => v.gone.includes(0));
+  assert.equal(b.view().decks[0], 'onca', 'o computador joga com o baralho de quem saiu');
+  b.send({ op: 'leave' });
 });
 
 test('tempo esgotado: o computador joga só aquela vez, sem pedir truco', async () => {

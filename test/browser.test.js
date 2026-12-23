@@ -28,6 +28,15 @@ async function player(name, path = '/', init) {
   await page.goto(url + path);
   return page;
 }
+// Cada página recebe a sua visão no seu tempo: espera a última cumprir a condição.
+async function seen(page, fn) {
+  for (let i = 0; i < 200; i++) {
+    const v = page.views.at(-1);
+    if (v && fn(v)) return;
+    await page.waitForTimeout(25);
+  }
+  assert.fail('visão não chegou: ' + fn);
+}
 async function open(host, four) {
   await host.click(four ? '#n4' : '#n2');
   await host.click('#btnCreate');
@@ -79,10 +88,10 @@ test('duplas: ninguém recebe cartas alheias, e quem volta retoma a cadeira', as
   const [ana] = guests;
   await ana.goto('about:blank');
   await host.waitForFunction(() => document.getElementById('banner').textContent.includes('Ana'));
-  assert.equal(guests[1].views.at(-1).bots.filter(Boolean).length, 1);
+  await seen(guests[1], (v) => v.bots?.filter(Boolean).length === 1);
   await ana.goto(`${url}/?mesa=${code}`);
   await ana.waitForSelector('#hand .card');
-  assert.ok(ana.views.at(-1).bots.every((b) => !b), 'o computador devolveu a cadeira');
+  await seen(ana, (v) => v.bots?.every((b) => !b)); // o computador devolveu a cadeira
   await host.waitForFunction(() => document.getElementById('banner').textContent.includes('Ana voltou'));
   assert.deepEqual([host, ...guests].flatMap((p) => p.errors), []);
 });
@@ -186,6 +195,31 @@ test('no fim da mão as cartas que sobraram só aparecem no treino', async () =>
   }
 });
 
+test('baralho escolhido: aparece para os outros, pode ser trocado na partida e fica salvo', async () => {
+  const host = await player('Dona');
+  await host.click('#decks [data-d=onca]');
+  assert.equal(await host.locator('#fan .card.d-onca').count(), 3);
+  const ana = await player('Ana', `/?mesa=${await open(host, false)}`);
+  await ana.waitForSelector('#hand .card');
+  await host.waitForSelector('#hand .card.d-onca');
+  assert.equal(await ana.locator('#topCards .card.back.d-onca').count(), 3);
+  assert.equal(await host.locator('#topCards .card[class*=" d-"]').count(), 0, 'Ana ficou no clássico');
+
+  await ana.click('#btnMenu');
+  await ana.click('#sDecks [data-d=cordel]');
+  await ana.click('#sClose');
+  await host.waitForSelector('#topCards .card.d-cordel');
+
+  const [first, mine] = host.views.at(-1).turn === 0 ? [host, 'onca'] : [ana, 'cordel'];
+  await first.locator('#hand .card').first().click();
+  await first.click('[data-a=play]:not(:disabled)');
+  for (const p of [host, ana]) await p.waitForSelector(`#cross .card.d-${mine}`);
+
+  await ana.reload();
+  await ana.waitForSelector('#hand .card.d-cordel');
+  assert.deepEqual([...host.errors, ...ana.errors], []);
+});
+
 // Anota em window.played o nome de cada som que a página toca.
 async function spySounds(p) {
   await p.evaluate(async () => {
@@ -276,6 +310,7 @@ test('cada momento da mesa toca o seu som, e o mudo cala tudo', async () => {
 
 test('carta coberta e tempo da jogada na mesa online', async () => {
   const host = await player('Dona');
+  await host.click('#decks [data-d=onca]');
   const ana = await player('Ana', `/?mesa=${await open(host, false)}`);
   const pages = [host, ana];
   for (const p of pages) await p.waitForSelector('#hand .card');
@@ -295,7 +330,7 @@ test('carta coberta e tempo da jogada na mesa online', async () => {
   }
   await now.locator('#hand .card').first().click();
   await now.click('[data-a=cover]');
-  for (const p of pages) await p.waitForSelector('#cross .card.back');
+  for (const p of pages) await p.waitForSelector(`#cross .card.back${now === host ? '.d-onca' : ':not([class*=" d-"])'}`); // o verso é do baralho de quem cobriu
   for (const p of pages) assert.deepEqual(p.views.at(-1).table.map((t) => t.c), [{ h: 1 }]);
   assert.deepEqual(pages.flatMap((p) => p.errors), []);
 });
