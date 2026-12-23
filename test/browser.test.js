@@ -188,11 +188,13 @@ test('no fim da mão as cartas que sobraram só aparecem no treino', async () =>
 
 test('cada momento da mesa toca o seu som, e o mudo cala tudo', async () => {
   const p = await player('Dona');
-  await p.evaluate(() => {
+  await p.evaluate(async () => {
     window.played = [];
+    window.sizes = {};
+    for (const n of ['carta', 'manilha']) window.sizes[n] = (await (await fetch(`sons/${n}.mp3`)).arrayBuffer()).byteLength;
     let making = '';
     for (const [k, make] of Object.entries(window.TrucoSounds)) {
-      window.TrucoSounds[k] = (sr, arg) => { making = k === 'card' ? k : k + arg; return make(sr, arg); };
+      window.TrucoSounds[k] = (sr, arg) => { making = k + arg; return make(sr, arg); };
     }
     const { createBuffer } = BaseAudioContext.prototype, { start } = AudioBufferSourceNode.prototype;
     BaseAudioContext.prototype.createBuffer = function (...a) {
@@ -200,19 +202,29 @@ test('cada momento da mesa toca o seu som, e o mudo cala tudo', async () => {
       b.sound = making; making = '';
       return b;
     };
+    const { decodeAudioData } = BaseAudioContext.prototype;
+    BaseAudioContext.prototype.decodeAudioData = function (data, ok, fail) {
+      const sound = data.byteLength === window.sizes.manilha ? 'manilha' : 'carta';
+      return decodeAudioData.call(this, data, (b) => { b.sound = sound; window.ready = (window.ready || 0) + 1; ok(b); }, fail);
+    };
     AudioBufferSourceNode.prototype.start = function (...a) {
       if (this.buffer.sound) window.played.push(this.buffer.sound);
       return start.apply(this, a);
     };
     const T = window.Truco, { newGame } = T;
-    T.newGame = (...a) => { const G = newGame(...a); G.turn = 0; return G; };
+    T.newGame = (...a) => { const G = newGame(...a); G.turn = 0;
+      G.vira = { r: 0, s: 0 }; // manilha: 5
+      G.hands = [[{ r: 1, s: 3 }, { r: 2, s: 0 }, { r: 2, s: 1 }], [{ r: 3, s: 0 }, { r: 3, s: 1 }, { r: 3, s: 2 }]];
+      return G;
+    };
     // O adversário aceita o truco, pede seis e depois corre do nove.
     T.bot = (G, seat) => {
-      if (!G.pending) return G.level === 1 ? { t: 'truco' } : { t: 'play', i: 0 };
+      if (!G.pending) return G.level === 1 && !window.plain ? { t: 'truco' } : { t: 'play', i: 0 };
       return { t: 'resp', r: G.pending.to === 1 ? 'ok' : 'run' };
     };
   });
   await p.click('#btnBot');
+  await p.waitForFunction(() => window.ready === 2);
   await p.click('[data-a=truco]:not([disabled])');
   await p.waitForFunction(() => window.played.includes('accept0'));
   await p.locator('#hand .card:not([disabled])').first().click();
@@ -221,8 +233,7 @@ test('cada momento da mesa toca o seu som, e o mudo cala tudo', async () => {
   await p.click('[data-a=up]');
   await p.waitForFunction(() => window.played.includes('fold0'));
   const played = await p.evaluate(() => window.played);
-  assert.ok(played.includes('card'));
-  assert.deepEqual(played.filter((k) => k !== 'card'), ['call0', 'accept0', 'call1', 'call2', 'fold0']);
+  assert.deepEqual(played, ['call0', 'accept0', 'manilha', 'call1', 'call2', 'fold0']);
 
   await p.click('#btnMute');
   await p.evaluate(() => { window.played = []; });

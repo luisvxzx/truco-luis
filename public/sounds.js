@@ -1,4 +1,4 @@
-/* Efeitos sonoros do jogo. Tudo é calculado aqui, sem arquivos de áudio:
+/* Pedido, aceite e corrida, calculados aqui, sem arquivos de áudio (os das cartas ficam em sons/):
    cada função devolve as amostras prontas, que a página guarda e toca. */
 (function (root) {
   const TAU = Math.PI * 2;
@@ -98,18 +98,6 @@
     thump(o, at, [[82 * tune, amp, 0.2], [164 * tune, amp * 0.75, 0.12], [262 * tune, amp * 0.4, 0.07], [395 * tune, amp * 0.22, 0.045]], 0.9);
   }
 
-  // Carta: desliza no ar, estala e bate na madeira. take muda um pouco cada jogada.
-  function card(sr, take) {
-    const o = canvas(sr, 0.36), p = [1, 1.07, 0.94, 1.03][take % 4], s = 11 + take * 97;
-    noise(o, 0, 0.12, 1100 * p, 4600 * p, 0.8, swell(0.062, 0.34), s);
-    noise(o, 0.062, 0.03, 5200 * p, 3000 * p, 0.7, decay(0.0035, 1.5), s + 1);
-    noise(o, 0.064, 0.08, 2100 * p, 1200 * p, 0.6, decay(0.014, 0.8), s + 2);
-    thump(o, 0.063, [[150 * p, 0.6, 0.05], [310 * p, 0.55, 0.032], [540 * p, 0.3, 0.018]], 0.6);
-    noise(o, 0.09, 0.13, 2600 * p, 1500 * p, 0.9, (t) => 0.07 * Math.exp(-t / 0.04), s + 3);
-    room(o, 0.1, 0.25);
-    return finish(o, 0.62, 1.6);
-  }
-
   // Pedido: dois tambores de aviso e o golpe com metais. Cada aumento sobe o tom e ganha batidas.
   function call(sr, level) {
     const lead = 2 + level, gap = 0.105 - level * 0.008, hit = lead * gap, up = semi([0, 2, 4, 7][level]);
@@ -151,5 +139,5 @@
     return finish(o, 0.62, 1.2);
   }
 
-  root.TrucoSounds = { card, call, accept, fold  };
+  root.TrucoSounds = { call, accept, fold };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -14,6 +14,8 @@ const FILES = new Map([
   ['/match.js', { file: 'match.js', type: 'text/javascript; charset=utf-8' }],
   ['/room.js', { file: 'room.js', type: 'text/javascript; charset=utf-8' }],
   ['/sounds.js', { file: 'sounds.js', type: 'text/javascript; charset=utf-8' }],
+  ['/sons/carta.mp3', { file: 'sons/carta.mp3', type: 'audio/mpeg' }],
+  ['/sons/manilha.mp3', { file: 'sons/manilha.mp3', type: 'audio/mpeg' }],
 ]);
 
 export function start(options = {}) {

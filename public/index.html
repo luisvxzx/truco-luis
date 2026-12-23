@@ -638,7 +638,7 @@ function render(v) {
   const tk = v.table.map((t) => t.p + ':' + (t.c.r * 4 + t.c.s)).join(',') + '|' + v.rounds.length;
   const prevKey = lastTblKey; lastTblKey = tk;
   const arriving = v.table.length;
-  if (tblReady && arriving > lastTblCount) playCardSound();
+  if (tblReady && arriving > lastTblCount) playCardSound(v.table[arriving - 1].c, gm);
   lastTblCount = arriving;
   tblReady = true;
   $('cross').className = 'cross' + (n === 2 ? ' two' : '');
@@ -804,7 +804,7 @@ function showSay(seat, k) {
   setTimeout(() => el.remove(), 2800);
 }
 
-// --- sons da mesa (calculados em sounds.js) ---
+// --- sons da mesa (cartas em sons/, o resto calculado em sounds.js) ---
 function audioContext() {
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return null;
@@ -832,7 +832,7 @@ function unlockAudio() {
   } catch {}
 }
 const SOUND_RATE = 32000;
-const CARD_TAKES = 4;
+const CARD_SPEEDS = [1, 1.05, 0.96, 1.02]; // cada jogada sai um pouco diferente
 const soundCache = new Map();
 let cardTake = 0;
 function soundBuffer(ctx, which, arg) {
@@ -847,9 +847,13 @@ function soundBuffer(ctx, which, arg) {
 }
 // Deixa tudo pronto aos poucos, para o primeiro truco não travar a tela.
 function prepareSounds(ctx) {
-  const todo = [];
-  for (let i = 0; i < CARD_TAKES; i++) todo.push(['card', i]);
-  todo.push(['call', 0], ['accept', 0], ['fold', 0], ['call', 1], ['call', 2], ['call', 3]);
+  for (const name of ['carta', 'manilha']) {
+    fetch(`sons/${name}.mp3`)
+      .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(name))))
+      .then((data) => ctx.decodeAudioData(data, (buf) => soundCache.set(name, buf), () => {}))
+      .catch(() => {});
+  }
+  const todo = [['call', 0], ['accept', 0], ['fold', 0], ['call', 1], ['call', 2], ['call', 3]];
   const next = () => {
     const job = todo.shift();
     if (!job) return;
@@ -858,21 +862,28 @@ function prepareSounds(ctx) {
   };
   setTimeout(next, 200);
 }
-function playFx(which, arg = 0) {
+function playFx(which, arg = 0, speed = 1) {
   if (muted) return;
   const ctx = audioContext();
   if (!ctx) return;
   const go = () => {
     if (muted || ctx.state !== 'running') return;
+    const buf = which in TrucoSounds ? soundBuffer(ctx, which, arg) : soundCache.get(which);
+    if (!buf) return;
     const src = ctx.createBufferSource();
-    src.buffer = soundBuffer(ctx, which, arg);
+    src.buffer = buf;
+    src.playbackRate.value = speed;
     src.connect(audioOut);
     src.start();
   };
   if (ctx.state !== 'running') { ctx.resume().then(go).catch(() => {}); return; }
   go();
 }
-function playCardSound() { cardTake = (cardTake + 1) % CARD_TAKES; playFx('card', cardTake); }
+// Carta coberta soa como carta comum, para o som não entregar uma manilha.
+function playCardSound(c, gm) {
+  cardTake = (cardTake + 1) % CARD_SPEEDS.length;
+  playFx(!c.h && T.power(gm, c) >= 10 ? 'manilha' : 'carta', 0, CARD_SPEEDS[cardTake]);
+}
 function applyMute() {
   const b = $('btnMute');
   b.setAttribute('aria-pressed', muted ? 'true' : 'false');
