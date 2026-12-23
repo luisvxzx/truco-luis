@@ -5,7 +5,7 @@ import { start } from '../server.js';
 
 let app, browser, url;
 before(async () => {
-  app = await start({ host: '127.0.0.1', graceMs: 300 });
+  app = await start({ host: '127.0.0.1', tables: { graceMs: 300 } });
   url = `http://127.0.0.1:${app.port}`;
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
 });
@@ -19,9 +19,11 @@ async function player(name, path = '/', init) {
   page.errors = [];
   page.views = [];
   page.on('pageerror', (e) => page.errors.push(e.message));
+  page.sockets = 0;
+  page.on('websocket', () => { page.sockets += 1; });
   page.on('websocket', (ws) => ws.on('framereceived', (f) => {
     const m = JSON.parse(f.payload);
-    if (m.event === 'st' && m.data.view) page.views.push(m.data.view);
+    if (m.op === 'st') page.views.push(m.view);
   }));
   await page.goto(url + path);
   return page;
@@ -77,13 +79,11 @@ test('duplas: ninguém recebe cartas alheias, e quem volta retoma a cadeira', as
   const [ana] = guests;
   await ana.goto('about:blank');
   await host.waitForFunction(() => document.getElementById('banner').textContent.includes('Ana'));
-  await host.click('#btnMenu');
-  await host.click('[data-sub]');
-  await guests[1].waitForTimeout(300);
   assert.equal(guests[1].views.at(-1).bots.filter(Boolean).length, 1);
   await ana.goto(`${url}/?mesa=${code}`);
   await ana.waitForSelector('#hand .card');
   assert.ok(ana.views.at(-1).bots.every((b) => !b), 'o computador devolveu a cadeira');
+  await host.waitForFunction(() => document.getElementById('banner').textContent.includes('Ana voltou'));
   assert.deepEqual([host, ...guests].flatMap((p) => p.errors), []);
 });
 
@@ -119,5 +119,69 @@ test('o parceiro computador opina pelas cartas que tem', async () => {
     await p.click('[data-h=ask]');
     await p.waitForFunction(() => document.getElementById('advice').textContent.includes('acha que devemos'));
     assert.ok((await p.textContent('#advice')).includes(answer));
+  }
+});
+
+test('quem criou a mesa recarrega e a partida continua', async () => {
+  const host = await player('Dona', '/', () => {
+    const { WebSocket: WS } = window;
+    window.WebSocket = class extends WS { constructor(...a) { super(...a); window.lastSocket = this; } };
+  });
+  const code = await open(host, false);
+  const ana = await player('Ana', `/?mesa=${code}`);
+  await ana.waitForSelector('#hand .card');
+  await host.waitForSelector('#hand .card');
+  const hand = await host.textContent('#hand');
+  await host.reload();
+  await host.waitForSelector('#hand .card');
+  assert.equal(await host.textContent('#hand'), hand);
+
+  // joga uma carta de cada lado
+  const first = host.views.at(-1).turn === 0 ? host : ana;
+  const second = first === host ? ana : host;
+  for (const p of [first, second]) {
+    await p.locator('#hand .card:not(:disabled)').first().click();
+    await p.click('[data-a=play]:not(:disabled)');
+    await p.waitForFunction(() => document.querySelectorAll('#hand .card').length === 2);
+  }
+
+  // conexão cai sem recarregar: avisa e volta sozinha
+  const joins = host.sockets;
+  await host.evaluate(() => window.lastSocket.close());
+  await host.waitForFunction(() => document.getElementById('banner').textContent.includes('Sua conexão caiu'));
+  await host.waitForFunction(() => document.getElementById('banner').classList.contains('hide'));
+  assert.equal(host.sockets, joins + 1);
+
+  await host.click('#btnMenu');
+  await host.click('#sLeave');
+  await ana.waitForFunction(() => document.getElementById('banner').textContent.includes('Dona'));
+  assert.deepEqual([...host.errors, ...ana.errors], []);
+});
+
+test('no fim da mão as cartas que sobraram só aparecem no treino', async () => {
+  const others = '#topCards .card, #sideL .card, #sideR .card';
+  const ended = (p) => p.waitForFunction(() => document.getElementById('status').textContent.includes('levou'));
+
+  const solo = await player('Dona');
+  await solo.evaluate(() => {
+    window.Truco.bot = (G) => (G.pending ? { t: 'resp', r: 'run' } : { t: 'play', i: 0 });
+  });
+  await solo.click('#n4');
+  await solo.click('#btnBot');
+  await solo.click('[data-a=truco]:not(:disabled)');
+  await ended(solo);
+  assert.ok(await solo.locator(others).count() > 0);
+  assert.equal(await solo.locator(others).and(solo.locator('.back')).count(), 0);
+
+  const host = await player('Dona');
+  const ana = await player('Ana', `/?mesa=${await open(host, false)}`);
+  await ana.waitForSelector('#hand .card');
+  await host.waitForSelector('#hand .card');
+  const [first, second] = host.views.at(-1).turn === 0 ? [host, ana] : [ana, host];
+  await first.click('[data-a=truco]:not(:disabled)');
+  await second.click('[data-a=run]');
+  for (const p of [host, ana]) {
+    await ended(p);
+    assert.equal(await p.locator('#topCards .card.back').count(), 3);
   }
 });

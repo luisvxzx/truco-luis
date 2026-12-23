@@ -35,13 +35,26 @@ test('correr do truco dá o valor que a mão já tinha', () => {
   assert.equal(G.sc[p % 2], 1);
 });
 
-test('a visão de cada cadeira não traz a mão dos outros', () => {
+test('a visão de cada cadeira não traz a mão dos outros, nem no fim da mão', () => {
   const G = T.newGame('paulista', [], 4);
-  const v = T.view(G, 1);
-  assert.deepEqual(v.hand, G.hands[1]);
-  assert.equal(v.open, null);
-  assert.equal(v.partner, null);
-  assert.equal(v.hands, undefined);
+  const check = () => {
+    const v = T.view(G, 1);
+    assert.deepEqual(v.hand, G.hands[1]);
+    const seen = JSON.stringify(v);
+    for (const p of [0, 2, 3]) for (const card of G.hands[p]) {
+      const same = (x) => x && x.r === card.r && x.s === card.s;
+      assert.ok(!same(v.vira) && !seen.includes(JSON.stringify(card)), 'carta alheia na visão');
+    }
+  };
+  check();
+  const p = G.turn;
+  T.act(G, p, { t: 'truco' });
+  T.act(G, (p + 1) % 4, { t: 'resp', r: 'run' });
+  assert.equal(G.phase, 'handover');
+  check();
+  G.sc = [11, 0];
+  G.phase = 'over';
+  check();
 });
 
 test('partidas entre computadores terminam sem jogada inválida', () => {

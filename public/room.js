@@ -1,257 +1,118 @@
-/* Transporte das mesas: mesma forma que o jogo já usava (join, presence,
-   onPeers, on, emit, leave), falando com o servidor WebSocket deste app. */
+/* Conexão com a mesa: entra, reconecta sozinha quando cai e entrega o que o servidor manda. */
 (function (root) {
   const PEER_KEY = 'truco.peer';
+  const JOIN_MS = 8000;
+  const PING_MS = 5000;   // também mantém o servidor acordado durante a partida
+  const SILENCE_MS = 8000; // sem resposta por esse tempo, a conexão morreu
 
   function peerId() {
     try {
       const cur = sessionStorage.getItem(PEER_KEY);
       if (cur && /^[a-f0-9]{16}$/.test(cur)) return cur;
-      const bytes = new Uint8Array(8);
-      crypto.getRandomValues(bytes);
-      const id = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-      sessionStorage.setItem(PEER_KEY, id);
-      return id;
-    } catch {
-      return Math.random().toString(16).slice(2, 10) + Math.random().toString(16).slice(2, 10);
-    }
+    } catch {}
+    const bytes = crypto.getRandomValues(new Uint8Array(8));
+    const id = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    try { sessionStorage.setItem(PEER_KEY, id); } catch {}
+    return id;
   }
+  const self = peerId();
 
-  function wsURL() {
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return proto + '//' + location.host + '/ws';
-  }
+  const fail = (code) => Object.assign(new Error(code), { code });
 
-  function connect(roomName, opts) {
-    const create = !!(opts && opts.create);
-    const self = peerId();
-    let ws = null;
-    let opened = false;
-    let closed = false;
-    let attempt = 0;
-    let presence = null;
-    let lastPeers = null;
-    let peersHandler = null;
-    const handlers = {};
-    const queues = { act: [], st: [] };
-    const pendingPresence = new Map();
-    let reqN = 0;
-    let reconnectTimer = null;
-    let joinResolve = null;
-    let joinReject = null;
-    const joinDone = new Promise((resolve, reject) => {
-      joinResolve = resolve;
-      joinReject = reject;
-    });
+  /* hello(): dados enviados a cada entrada ou volta (nome, cid, create…).
+     onState(msg): nova visão da partida. onLink(ok): caiu ou voltou.
+     onEnd(code): o servidor encerrou de vez; não há o que reconectar. */
+  function join(code, { hello, onState, onLink, onEnd }) {
+    return new Promise((resolve, reject) => {
+      let ws = null, opened = false, closed = false, attempt = 0;
+      let retryTimer = null, pingAt = 0;
 
-    function failJoin(err) {
-      if (!joinReject) return;
-      const reject = joinReject;
-      joinResolve = null;
-      joinReject = null;
-      reject(err);
-    }
-
-    function shapePeers(list) {
-      return {
-        peers: (list || []).map((p) => ({
-          peer: p.peer,
-          presence: p.presence || null,
-          isMe: p.peer === self,
-          sameTab: p.peer === self,
-        })),
-      };
-    }
-
-    function emitPeers(list) {
-      lastPeers = shapePeers(list);
-      if (!peersHandler) return;
-      try { peersHandler(lastPeers); } catch {}
-    }
-
-    function deliver(event, msg) {
-      const handler = handlers[event];
-      if (!handler) {
-        const q = queues[event];
-        if (!q) return;
-        q.push(msg);
-        if (q.length > 30) q.shift();
-        return;
-      }
-      try { handler(msg); } catch {}
-    }
-
-    function send(obj) {
-      if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-      try {
+      function send(obj) {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return false;
         ws.send(JSON.stringify(obj));
         return true;
-      } catch {
-        return false;
       }
-    }
 
-    function rejectPresence(err) {
-      for (const pending of pendingPresence.values()) pending.reject(err);
-      pendingPresence.clear();
-    }
+      function stop() {
+        closed = true;
+        clearTimeout(retryTimer); clearTimeout(joinTimer); clearInterval(pingTimer);
+        document.removeEventListener('visibilitychange', wake);
+        window.removeEventListener('online', wake);
+        const sock = ws;
+        ws = null;
+        if (sock) { try { sock.close(1000); } catch {} }
+      }
+      function end(why) {
+        if (closed) return;
+        stop();
+        if (opened) onEnd(why); else reject(fail(why));
+      }
 
-    function handleMessage(raw) {
-      let msg;
-      try { msg = JSON.parse(typeof raw === 'string' ? raw : raw.data); } catch { return; }
-      if (!msg || typeof msg !== 'object') return;
-      if (msg.op === 'hello') {
-        opened = true;
-        attempt = 0;
-        if (Array.isArray(msg.peers)) emitPeers(msg.peers);
-        if (joinResolve) {
-          const resolve = joinResolve;
-          joinResolve = null;
-          joinReject = null;
-          resolve(api);
+      function onMessage(raw) {
+        let msg;
+        try { msg = JSON.parse(raw); } catch { return; }
+        pingAt = 0;
+        if (msg.op === 'st') onState(msg);
+        else if (msg.op === 'err') end(msg.code);
+        else if (msg.op === 'hello') {
+          attempt = 0;
+          clearTimeout(joinTimer);
+          if (opened) onLink(true);
+          else { opened = true; resolve(api); }
         }
-        return;
       }
-      if (msg.op === 'peers' && Array.isArray(msg.peers)) {
-        emitPeers(msg.peers);
-        return;
-      }
-      if (msg.op === 'presence_ok') {
-        const pending = pendingPresence.get(msg.req);
-        if (pending) {
-          pendingPresence.delete(msg.req);
-          pending.resolve();
-        }
-        return;
-      }
-      if (msg.op === 'msg' && (msg.event === 'act' || msg.event === 'st')) {
-        deliver(msg.event, {
-          peer: msg.from,
-          data: msg.data,
-          isMe: msg.from === self,
-          sameTab: msg.from === self,
-        });
-        return;
-      }
-      if (msg.op === 'err' && !opened) {
-        closed = true; // recusado pelo servidor: não adianta insistir
-        const err = new Error(msg.message || 'erro');
-        err.code = msg.code || 'error';
-        failJoin(err);
-      }
-    }
 
-    function open() {
-      if (closed) return;
-      let sock;
-      try { sock = new WebSocket(wsURL()); }
-      catch { scheduleRetry(); return; }
-      ws = sock;
-      sock.onmessage = (ev) => { if (sock === ws) handleMessage(ev); };
-      sock.onopen = () => {
-        if (sock !== ws || closed) {
-          try { sock.close(); } catch {}
-          return;
-        }
-        send({ op: 'join', room: roomName, peer: self, presence, create: create && !opened });
-      };
-      sock.onerror = () => { try { sock.close(); } catch {} };
-      sock.onclose = () => {
+      function lost(sock) {
         if (sock !== ws || closed) return;
         ws = null;
-        rejectPresence(Object.assign(new Error('offline'), { code: 'offline' }));
-        scheduleRetry();
-      };
-    }
-
-    function scheduleRetry() {
-      if (closed) return;
-      attempt += 1;
-      if (!opened && attempt > 4) {
-        closed = true;
-        try { if (ws) ws.close(); } catch {}
-        const err = new Error('conexão');
-        err.code = 'offline';
-        failJoin(err);
-        return;
+        pingAt = 0;
+        attempt += 1;
+        if (opened) onLink(false);
+        clearTimeout(retryTimer);
+        retryTimer = setTimeout(open, Math.min(5000, 300 * 2 ** Math.min(attempt - 1, 4)));
       }
-      const delay = Math.min(5000, opened ? 300 * (2 ** Math.min(attempt, 4)) : 200 * attempt);
-      reconnectTimer = setTimeout(open, delay);
-    }
 
-    const api = {
-      presence(data) {
-        presence = data;
-        if (closed) return Promise.reject(Object.assign(new Error('left'), { code: 'left' }));
-        if (!ws || ws.readyState !== WebSocket.OPEN) {
-          return Promise.reject(Object.assign(new Error('offline'), { code: 'offline' }));
-        }
-        const req = ++reqN;
-        return new Promise((resolve, reject) => {
-          const timer = setTimeout(() => {
-            pendingPresence.delete(req);
-            reject(Object.assign(new Error('tempo esgotado'), { code: 'timeout' }));
-          }, 5000);
-          pendingPresence.set(req, {
-            resolve: () => { clearTimeout(timer); resolve(); },
-            reject: (err) => { clearTimeout(timer); reject(err); },
-          });
-          if (!send({ op: 'presence', presence: data, req })) {
-            pendingPresence.delete(req);
-            clearTimeout(timer);
-            reject(Object.assign(new Error('offline'), { code: 'offline' }));
-          }
-        });
-      },
-      onPeers(fn) {
-        peersHandler = fn;
-        if (lastPeers) {
-          try { fn(lastPeers); } catch {}
-        }
-      },
-      on(event, fn) {
-        handlers[event] = fn;
-        const queued = queues[event];
-        if (!queued || !queued.length) return;
-        const batch = queued.splice(0, queued.length);
-        for (const msg of batch) {
-          try { fn(msg); } catch {}
-        }
-      },
-      emit(event, data) {
-        if (closed) return Promise.reject(Object.assign(new Error('left'), { code: 'left' }));
-        if (!send({ op: 'emit', event, data })) {
-          return Promise.reject(Object.assign(new Error('offline'), { code: 'offline' }));
-        }
-        return Promise.resolve();
-      },
-      leave() {
-        if (closed) return;
-        closed = true;
-        clearTimeout(reconnectTimer);
-        try { send({ op: 'leave' }); } catch {}
-        try { if (ws) ws.close(1000); } catch {}
-        ws = null;
-        rejectPresence(Object.assign(new Error('left'), { code: 'left' }));
-        const err = new Error('left');
-        err.code = 'left';
-        failJoin(err);
-      },
-    };
+      function open() {
+        clearTimeout(retryTimer);
+        const sock = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+        ws = sock;
+        pingAt = Date.now(); // vale também para uma conexão que não abre
+        sock.onopen = () => { if (sock === ws) send({ op: 'join', code, peer: self, ...hello() }); };
+        sock.onmessage = (ev) => { if (sock === ws) onMessage(ev.data); };
+        sock.onclose = () => lost(sock);
+      }
 
-    const joinTimer = setTimeout(() => {
-      if (opened || closed) return;
-      closed = true;
-      clearTimeout(reconnectTimer);
-      try { if (ws) ws.close(); } catch {}
-      const err = new Error('tempo esgotado');
-      err.code = 'timeout';
-      failJoin(err);
-    }, 8000);
-    joinDone.finally(() => clearTimeout(joinTimer));
-    open();
-    return joinDone;
+      function beat() {
+        if (!ws) return;
+        if (pingAt) {
+          if (Date.now() - pingAt < SILENCE_MS) return;
+          const sock = ws;
+          lost(sock);
+          try { sock.close(); } catch {}
+        } else if (send({ op: 'ping' })) pingAt = Date.now();
+      }
+      // Voltou para a tela ou para a internet: não espera o próximo ciclo.
+      function wake() {
+        if (document.visibilityState === 'hidden') return;
+        if (ws) beat(); else open();
+      }
+
+      const joinTimer = setTimeout(() => end('timeout'), JOIN_MS);
+      const pingTimer = setInterval(beat, PING_MS);
+      document.addEventListener('visibilitychange', wake);
+      window.addEventListener('online', wake);
+
+      const api = {
+        send,
+        leave() {
+          if (closed) return;
+          send({ op: 'leave' });
+          stop();
+        },
+      };
+      open();
+    });
   }
 
-  root.TrucoRooms = { join: connect };
-})(typeof window !== 'undefined' ? window : globalThis);
+  root.TrucoRooms = { join };
+})(window);
