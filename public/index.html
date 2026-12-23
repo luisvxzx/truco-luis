@@ -100,6 +100,9 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
 .who{font-size:13px;color:var(--mut);display:flex;align-items:center;justify-content:center;gap:6px}
 .who b{color:var(--ink);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:9em}
 .who.on::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--acc2);box-shadow:0 0 8px var(--acc)}
+.clk{font-style:normal;font-weight:600;font-size:12px;line-height:20px;min-width:30px;padding:0 7px;border-radius:10px;background:#2c2c2e;color:var(--ink);font-variant-numeric:tabular-nums;flex:none;margin:-4px 0;text-align:center}
+.mine .clk{font-size:15px;line-height:26px;min-width:42px;border-radius:13px}
+.clk.low{background:var(--lose);color:#000}
 .top{text-align:center;padding-top:12px}
 .backs{display:flex;justify-content:center;margin-top:8px;height:84px}
 .backs .card{margin:0 -12px}
@@ -107,6 +110,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
 .mid{flex:1;position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;min-height:190px}
 .side{position:absolute;top:42%;transform:translateY(-50%);display:flex;flex-direction:column;align-items:center;gap:6px;width:82px}
 .side.l{left:2px}.side.r{right:2px}
+.side .clk{margin:2px 0 0}
 .side .who{flex-direction:column;gap:2px;text-align:center}
 .side .who b{max-width:80px;font-size:12px}
 .minis{display:flex;justify-content:center}
@@ -303,6 +307,7 @@ let drag = null, skipDrop = false;
 let audioCtx = null, muted = store.get('truco.mute') === '1';
 let room = null, net = null, online = true, tableCode = '';
 let lastViewKey = '', pendingAct = null, actTimer = null, lastId = 0;
+let clockEnd = 0, clockTimer = null, lastLate = -1; // tempo da jogada nas mesas online
 let gone = [], notice = '', noticeTimer = null; // quem saiu e está sendo substituído
 
 // --- cartas ---
@@ -366,6 +371,7 @@ function cleanup() {
   resetSays();
   clearInterval(actTimer); actTimer = null;
   clearTimeout(noticeTimer); gone = []; notice = '';
+  clearInterval(clockTimer); clockTimer = null; lastLate = -1;
   if (match) match.pause();
   if (net) net.leave();
   net = null; online = true; match = null; V = null; mode = null; pendingAct = null; lastViewKey = '';
@@ -447,13 +453,15 @@ function onState(m) {
   const v = m.view;
   lastId = Math.max(lastId, m.ack);
   if (pendingAct && m.ack >= pendingAct.id) { pendingAct = null; clearInterval(actTimer); actTimer = null; }
-  const key = JSON.stringify(v) + '|' + !!pendingAct;
+  if (v.clock) clockEnd = performance.now() + v.clock.left;
+  const key = JSON.stringify(v, (k, x) => (k === 'left' ? undefined : x)) + '|' + !!pendingAct; // o tempo corre sozinho na tela
   if (key === lastViewKey) return; // reenvio igual: não redesenha
   lastViewKey = key;
   if (v.lobby) { V = v; renderLobby(v); }
   else {
     if (!V || V.lobby) waitScreen('');
     noticeGone(v);
+    noticeLate(v);
     render(v);
   }
   showBanner();
@@ -471,10 +479,22 @@ function noticeGone(v) {
   const names = (list) => list.map((i) => v.names[i]).join(' e ');
   const text = left.length ? `${names(left)} saiu. O computador joga no lugar até a volta.`
     : back.length ? `${names(back)} voltou pra mesa.` : '';
-  if (!text) return;
+  if (text) say(text);
+}
+function say(text) {
   notice = text;
   clearTimeout(noticeTimer);
   noticeTimer = setTimeout(() => { notice = ''; showBanner(); }, 4500);
+}
+function noticeLate(v) {
+  if (!v.late || v.seq === lastLate) return;
+  lastLate = v.seq;
+  say(`O tempo acabou. O computador jogou por ${v.late.map((p) => (p === v.me ? 'você' : v.names[p])).join(' e ')} desta vez.`);
+}
+// Contagem ao lado do nome de quem a mesa está esperando.
+function tickClock() {
+  const s = Math.max(0, Math.ceil((clockEnd - performance.now()) / 1000));
+  document.querySelectorAll('.clk').forEach((el) => { el.textContent = s + ' s'; el.classList.toggle('low', s <= 10); });
 }
 
 function seatsHTML(v, canTap) {
@@ -581,6 +601,7 @@ const ICON = {
   play: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg>',
   ok: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
   run: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  cover: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="3" width="12" height="18" rx="2.5"/><path d="M6 12l7-9M7 19.5L18 6M12 21l6-7.5"/></svg>',
   again: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v5h5"/></svg>',
 };
 function btn(id, label, icon, cls, dis) { return `<button class="act ${cls || ''}" data-a="${id}" ${dis ? 'disabled' : ''}>${ICON[icon]}<span>${label}</span></button>`; }
@@ -604,6 +625,7 @@ function render(v) {
   const partner = n === 4 ? (me + 2) % 4 : -1;
   const pts = (p) => (n === 2 ? ` · ${v.sc[p % 2]} pts` : p === partner ? ' · parceiro' : '');
   const sub = (p) => (v.gone && v.gone.includes(p) ? 'computador' : '');
+  const clk = (p) => (v.clock && v.clock.seats.includes(p) ? '<i class="clk"></i>' : '');
   const on = (p) => (v.phase === 'play' && !v.pending && v.turn === p ? ' on' : '');
 
   // placar
@@ -617,7 +639,7 @@ function render(v) {
   // jogador de cima (adversário no 1x1, parceiro nas duplas)
   const tp = seatAt('t');
   $('topWho').className = 'who' + on(tp);
-  $('topWho').innerHTML = `<b>${nm(tp)}</b><span>${pts(tp)}${sub(tp) && ' · ' + sub(tp)}</span>`;
+  $('topWho').innerHTML = `<b>${nm(tp)}</b><span>${pts(tp)}${sub(tp) && ' · ' + sub(tp)}</span>${clk(tp)}`;
   const topOpen = v.open ? v.open[tp] : tp === partner && v.partner ? v.partner : null;
   $('topCards').className = 'backs' + (topOpen ? ' open' : '');
   $('topCards').innerHTML = topOpen ? topOpen.map((c) => cardHTML(c, 'sm', gm)).join('') : Array.from({ length: v.counts[tp] }, () => cardHTML(null, 'sm')).join('');
@@ -628,13 +650,13 @@ function render(v) {
     if (n !== 4) { el.classList.add('hide'); continue; }
     const p = seatAt(pos), op = v.open ? v.open[p] : null;
     el.classList.remove('hide');
-    el.innerHTML = `<div class="who${on(p)}"><b>${nm(p)}</b>${sub(p) && `<small>${sub(p)}</small>`}</div><div class="minis${op ? ' open' : ''}">${op ? op.map((c) => cardHTML(c, 'xs', gm)).join('') : Array.from({ length: v.counts[p] }, () => cardHTML(null, 'xs')).join('')}</div>`;
+    el.innerHTML = `<div class="who${on(p)}"><b>${nm(p)}</b>${sub(p) && `<small>${sub(p)}</small>`}${clk(p)}</div><div class="minis${op ? ' open' : ''}">${op ? op.map((c) => cardHTML(c, 'xs', gm)).join('') : Array.from({ length: v.counts[p] }, () => cardHTML(null, 'xs')).join('')}</div>`;
   }
 
   $('viraBox').innerHTML = v.vira ? cardHTML(v.vira, n === 4 ? 'xs' : 'sm', null) + '<span>vira</span>' : '';
 
   // mesa
-  const tk = v.table.map((t) => t.p + ':' + (t.c.r * 4 + t.c.s)).join(',') + '|' + v.rounds.length;
+  const tk = v.table.map((t) => t.p + ':' + (t.c.h ? 'x' : t.c.r * 4 + t.c.s)).join(',') + '|' + v.rounds.length;
   const prevKey = lastTblKey; lastTblKey = tk;
   const arriving = v.table.length;
   if (tblReady && arriving > lastTblCount) playCardSound();
@@ -659,7 +681,7 @@ function render(v) {
   if (JSON.stringify(v.hand) !== handKey) { sel = -1; handKey = JSON.stringify(v.hand); }
   const myTurn = v.phase === 'play' && !v.pending && v.turn === me;
   $('mine').className = 'who mine' + on(me);
-  $('mine').innerHTML = `<b>${esc(v.names[me])}</b><span>${n === 2 ? ` · ${v.sc[myT]} pts` : ''}</span>`;
+  $('mine').innerHTML = `<b>${esc(v.names[me])}</b><span>${n === 2 ? ` · ${v.sc[myT]} pts` : ''}</span>${clk(me)}`;
   $('hand').className = 'hand' + (v.hand.length === 2 ? ' two' : '');
   $('hand').innerHTML = v.hand.map((c, i) => {
     const h = cardHTML(c.h ? null : c, i === sel ? 'sel' : '', gm);
@@ -699,14 +721,16 @@ function render(v) {
     st = v.roundW === -1 ? 'Rodada empatada.' : v.roundW === myT ? (n === 4 ? `${nm(v.roundTop)} fez a rodada pra vocês.` : 'Você fez a rodada.') : `${nm(v.roundTop)} fez a rodada.`;
     acts = idle(nextCall);
   } else if (myTurn) {
-    st = v.ferro ? '<b>Mão de ferro:</b> ninguém vê as cartas. Escolha uma.' : sel < 0 ? 'Sua vez. Toque numa carta ou arraste até a mesa.' : 'Toque de novo, em Jogar, ou arraste até a mesa.';
-    acts = btn('truco', nextCall, 'truco', v.canTruco ? 'hot' : '', !v.canTruco) + btn('play', 'Jogar', 'play', 'wht', sel < 0) + btn('x', 'Correr', 'run', '', 1);
+    st = v.ferro ? '<b>Mão de ferro:</b> ninguém vê as cartas. Escolha uma.' : sel < 0 ? 'Sua vez. Toque numa carta ou arraste até a mesa.' : v.canCover ? 'Jogue aberta, ou toque em Cobrir pra virar.' : 'Toque de novo, em Jogar, ou arraste até a mesa.';
+    acts = btn('truco', nextCall, 'truco', v.canTruco ? 'hot' : '', !v.canTruco) + btn('play', 'Jogar', 'play', 'wht', sel < 0) + (v.canCover ? btn('cover', 'Cobrir', 'cover', '', sel < 0) : btn('x', 'Correr', 'run', '', 1));
   } else {
     st = `Vez de <b>${nm(v.turn)}</b>…`;
     acts = idle(nextCall);
   }
   $('status').innerHTML = st;
   $('acts').innerHTML = acts;
+  clearInterval(clockTimer);
+  if (v.clock) { tickClock(); clockTimer = setInterval(tickClock, 250); }
   renderAdvice(v);
 
   // anúncio grande
@@ -1079,7 +1103,7 @@ $('advice').addEventListener('click', (e) => {
 $('acts').addEventListener('click', (e) => {
   const b = e.target.closest('button.act'); if (!b || b.disabled) return;
   const a = b.dataset.a;
-  if (a === 'play' && sel >= 0) { const i = sel; sel = -1; doAct({ t: 'play', i }); }
+  if ((a === 'play' || a === 'cover') && sel >= 0) { const i = sel; sel = -1; doAct({ t: 'play', i, ...(a === 'cover' ? { down: true } : {}) }); }
   else if (a === 'truco') doAct({ t: 'truco' });
   else if (a === 'ok') doAct({ t: 'resp', r: 'ok' });
   else if (a === 'run') doAct({ t: 'resp', r: 'run' });
@@ -1097,7 +1121,7 @@ $('btnMenu').onclick = () => {
     ? '<li>Manilhas fixas, da mais forte: 4♣ (zap), 7♥, A♠ (espadilha), 7♦.</li><li>Depois: 3, 2, A, K, J, Q, 7, 6, 5, 4.</li><li>Mão vale 2. Truco 4, seis 6, nove 10, doze 12.</li><li>Mão de dez: quem tem 10 vê as cartas e decide se joga valendo 4 ou corre e dá 2. Sem truco.</li>'
     : '<li>A carta virada define a manilha: a seguinte na ordem 4, 5, 6, 7, Q, J, K, A, 2, 3.</li><li>Entre manilhas: ♣ > ♥ > ♠ > ♦.</li><li>Mão vale 1. Truco 3, seis 6, nove 9, doze 12.</li><li>Mão de onze: quem tem 11 vê as cartas e decide se joga valendo 3 ou corre e dá 1. Sem truco.</li>'}
     ${n === 4 ? '<li>Duplas: seu parceiro fica à sua frente. Qualquer um da dupla pode pedir, aceitar, aumentar ou correr.</li><li>Na mão de onze/dez, a dupla na beira vê as cartas uma da outra.</li><li>Se as maiores cartas da rodada forem de duplas diferentes, a rodada empata.</li>' : ''}
-    <li>Correr de um pedido dá ao outro lado o valor que a mão já tinha.</li><li>Empatou a primeira, quem fizer a segunda leva. Empatou depois, leva quem fez a primeira.</li><li>Os dois lados na beira do jogo: mão de ferro, com as cartas cobertas.</li><li>Carta com bolinha roxa é manilha.</li></ul>
+    <li>Correr de um pedido dá ao outro lado o valor que a mão já tinha.</li><li>Empatou a primeira, quem fizer a segunda leva. Empatou depois, leva quem fez a primeira.</li><li>Os dois lados na beira do jogo: mão de ferro, com as cartas cobertas.</li><li>Da segunda rodada em diante dá pra jogar uma carta coberta, virada pra baixo. Ela perde pra qualquer outra, e ninguém fica sabendo qual era.</li><li>Carta com bolinha roxa é manilha.</li>${mode === 'net' ? '<li>Cada jogada tem 30 segundos. Se o tempo acabar, o computador joga só aquela vez.</li>' : ''}</ul>
     <button class="big sec" id="sClose">Voltar ao jogo</button><button class="big sec" id="sLeave" style="color:var(--lose)">Sair da mesa</button></div>`;
   s.classList.remove('hide');
   $('sClose').onclick = () => s.classList.add('hide');

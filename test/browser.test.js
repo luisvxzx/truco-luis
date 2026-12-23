@@ -186,6 +186,45 @@ test('no fim da mão as cartas que sobraram só aparecem no treino', async () =>
   }
 });
 
+test('carta coberta e tempo da jogada na mesa online', async () => {
+  const host = await player('Dona');
+  const ana = await player('Ana', `/?mesa=${await open(host, false)}`);
+  const pages = [host, ana];
+  for (const p of pages) await p.waitForSelector('#hand .card');
+  const turn = async (count) => {
+    for (const p of pages) await p.waitForFunction((n) => document.querySelectorAll('#hand .card').length + document.querySelectorAll('#topCards .card').length === n, count);
+    await Promise.race(pages.map((p) => p.waitForSelector('#hand .card:not(:disabled)')));
+    return await host.locator('#hand .card:not(:disabled)').count() ? [host, ana] : [ana, host];
+  };
+  let [now, other] = await turn(6);
+  assert.match(await now.textContent('#mine .clk'), /^(30|2\d) s$/);
+  assert.match(await other.textContent('#topWho .clk'), /^(30|2\d) s$/);
+  assert.equal(await now.locator('[data-a=cover]').count(), 0, 'na primeira rodada não aparece');
+  for (const left of [5, 4]) {
+    await now.locator('#hand .card').first().click();
+    await now.click('[data-a=play]');
+    [now, other] = await turn(left);
+  }
+  await now.locator('#hand .card').first().click();
+  await now.click('[data-a=cover]');
+  for (const p of pages) await p.waitForSelector('#cross .card.back');
+  for (const p of pages) assert.deepEqual(p.views.at(-1).table.map((t) => t.c), [{ h: 1 }]);
+  assert.deepEqual(pages.flatMap((p) => p.errors), []);
+});
+
+test('tempo esgotado: avisa e devolve a vez', async () => {
+  const quick = await start({ host: '127.0.0.1', tables: { turnMs: 1500 } });
+  try {
+    const host = await player('Dona');
+    await host.goto(`http://127.0.0.1:${quick.port}/`);
+    const code = await open(host, false);
+    const ana = await player('Ana');
+    await ana.goto(`http://127.0.0.1:${quick.port}/?mesa=${code}`);
+    for (const p of [host, ana]) await p.waitForFunction(() => document.getElementById('banner').textContent.includes('O tempo acabou'));
+    assert.deepEqual([...host.errors, ...ana.errors], []);
+  } finally { await quick.close(); }
+});
+
 test('provocar durante a partida e jogar a revanche', async () => {
   const host = await player('Dona');
   const ana = await player('Ana', `/?mesa=${await open(host, false)}`);

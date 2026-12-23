@@ -4,18 +4,19 @@ import WebSocket from 'ws';
 import { start } from '../server.js';
 
 const T = globalThis.Truco;
-let app;
+let app, quick;
 before(async () => {
   app = await start({ host: '127.0.0.1', beatMs: 100, tables: { graceMs: 60, ownerMs: 200, emptyMs: 400, speed: 0.002 } });
+  quick = await start({ host: '127.0.0.1', tables: { turnMs: 150 } });
 });
-after(() => app.close());
+after(() => Promise.all([app.close(), quick.close()]));
 
 const id = (n) => String(n).padStart(16, '0');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let lastId = 0;
 
-async function client(code, n, extra = {}) {
-  const ws = new WebSocket(`ws://127.0.0.1:${app.port}/ws`);
+async function client(code, n, extra = {}, to = app) {
+  const ws = new WebSocket(`ws://127.0.0.1:${to.port}/ws`);
   const log = [];
   ws.on('message', (raw) => {
     const m = JSON.parse(raw);
@@ -191,6 +192,28 @@ test('códigos: em uso, inexistente, mesa cheia e mesa livre de novo', async () 
   const again = await client('2050', 5, { create: true });
   assert.equal((await again.state()).lobby, 1);
   again.send({ op: 'leave' });
+});
+
+test('tempo esgotado: o computador joga só aquela vez, sem pedir truco', async () => {
+  const a = await client('2060', 1, { create: true, n: 2, v: 'paulista' }, quick);
+  await a.state((v) => v.lobby);
+  const b = await client('2060', 2, {}, quick);
+  const v0 = await b.state((v) => !v.lobby);
+  const slow = v0.turn;
+  assert.deepEqual(v0.clock.seats, [slow]);
+  assert.ok(v0.clock.left > 0 && v0.clock.left <= 150);
+  const v1 = await b.state((v) => v.late);
+  assert.deepEqual(v1.late, [slow]);
+  assert.equal(v1.table.length, 1);
+  assert.equal(v1.pending, null);
+  assert.ok(!v1.bots.some(Boolean), 'a cadeira continua da pessoa');
+  assert.deepEqual(v1.clock.seats, [1 - slow], 'o tempo passa para o próximo');
+  const next = slow === 0 ? b : a;
+  next.act({ t: 'truco' });
+  const v2 = await b.state((v) => v.pending);
+  assert.deepEqual(v2.clock.seats, [slow]);
+  const v3 = await b.state((v) => v.late && v.seq === v2.seq + 1);
+  assert.ok(v3.level === 1 || v3.result.reason === 'correu', 'aceita ou corre, nunca aumenta');
 });
 
 test('revanche: quem sai não segura os outros, e o placar da noite continua', async () => {
