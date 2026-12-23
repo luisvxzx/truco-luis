@@ -23,8 +23,9 @@ function cleanName(value) {
    graceMs: tolerância a quedas curtas (recarregar a página) antes de o computador assumir.
    ownerMs: na sala de espera, quanto tempo guardar o lugar de quem criou a mesa
             (no celular, ir ao WhatsApp mandar o convite costuma derrubar a conexão).
+   turnMs: tempo de cada jogada antes de o computador jogar por aquela vez.
    emptyMs: quanto tempo a mesa sobrevive sem ninguém conectado. */
-export function createTables({ graceMs = 10_000, ownerMs = 180_000, emptyMs = 600_000, speed = 1 } = {}) {
+export function createTables({ graceMs = 10_000, ownerMs = 180_000, emptyMs = 600_000, turnMs = 30_000, speed = 1 } = {}) {
   const tables = new Map();
   const where = new Map(); // conexão -> { table, seat }
 
@@ -82,6 +83,7 @@ export function createTables({ graceMs = 10_000, ownerMs = 180_000, emptyMs = 60
       bots: t.seats.map((s) => !!s.bot),
       rnd,
       speed,
+      turnMs,
       onChange: () => broadcast(t),
       onSay: (seat, k) => { for (const s of humans(t)) s.conn?.send({ op: 'say', seat, k }); },
     });

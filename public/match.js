@@ -5,6 +5,7 @@
   const REVEAL_MS = 1400;
   const HANDOVER_MS = 2700;
   const HINT_MS = 900;
+  const LATE_MS = 700; // folga para a jogada feita no último segundo chegar
   const SAY_MS = 2000; // intervalo mínimo entre provocações da mesma cadeira
   // O servidor só repassa o número da frase: ninguém manda texto livre para a mesa.
   const SAYS = ['Tá com medo?', 'Pede truco, vai!', 'Só isso?', 'Essa já é minha!', 'Vai correr de novo?', 'Tô com o zap!', 'Joga logo!', 'Chora não!', '😂', '🐔', '😱', '👏'];
@@ -13,7 +14,8 @@
 
   // Nasce pausada: quem cria chama resume() quando estiver pronto para receber onChange.
   // reveal: mostra as cartas de todos no fim da mão (só no treino).
-  function create({ v, names, bots, rnd, onChange, onSay = () => {}, speed = 1, reveal = false }) {
+  // turnMs: tempo de cada jogada; se acabar, o computador joga só aquela vez. 0 é sem limite.
+  function create({ v, names, bots, rnd, onChange, onSay = () => {}, speed = 1, reveal = false, turnMs = 0 }) {
     const G = T.newGame(v, names, names.length, rnd, bots);
     const machines = names.flatMap((_, i) => (bots[i] ? [i] : [])); // não conta quem só está substituindo alguém
     const saidAt = [];
@@ -22,24 +24,44 @@
     let advice = null;
     let replyTimer = null;
     let paused = true;
-    let stepTimer = null, botTimer = null, hintTimer = null;
+    let stepTimer = null, botTimer = null, hintTimer = null, turnTimer = null;
+    let clock = null; // { seq, seats, end }: de quem é a vez e até quando
+    let late = null;  // { seq, seats }: por quem o computador acabou de jogar
 
     function stopTimers() {
-      clearTimeout(stepTimer); clearTimeout(botTimer); clearTimeout(hintTimer);
-      stepTimer = botTimer = hintTimer = null;
+      clearTimeout(stepTimer); clearTimeout(botTimer); clearTimeout(hintTimer); clearTimeout(turnTimer);
+      stepTimer = botTimer = hintTimer = turnTimer = null;
     }
 
     let counted = false;
     function changed() {
       G.seq++;
+      syncClock();
       if (G.phase === 'over' && !counted) { counted = true; wins[G.winner]++; }
       onChange();
       schedule();
     }
 
+    // O prazo só recomeça em jogada nova: alguém sair ou voltar no meio não dá mais tempo a quem está pensando.
+    function syncClock() {
+      const seats = turnMs && !paused ? T.waitingFor(G) : [];
+      if (!seats.length) clock = null;
+      else clock = { seq: G.seq, seats, end: clock && clock.seq === G.seq ? clock.end : Date.now() + turnMs };
+    }
+    function timeUp() {
+      const { seats } = clock;
+      // sorteio fixo: por outra pessoa, o computador não blefa, não aumenta e não pede truco
+      const a = T.bot(G, seats[0], () => 0.99);
+      if (!a || !T.act(G, seats[0], a, rnd)) return;
+      late = { seq: G.seq + 1, seats };
+      changed();
+    }
+
     function schedule() {
       stopTimers();
+      syncClock();
       if (paused) return;
+      if (clock) turnTimer = setTimeout(timeUp, clock.end - Date.now() + LATE_MS);
       if (G.phase === 'reveal' || G.phase === 'handover') {
         const ms = G.phase === 'reveal' ? REVEAL_MS : HANDOVER_MS;
         stepTimer = setTimeout(() => { T.advance(G, rnd); changed(); }, ms * speed);
@@ -135,6 +157,8 @@
       // O que a cadeira pode ver: só as próprias cartas.
       view(seat) {
         const view = T.view(G, seat, reveal);
+        if (clock) view.clock = { seats: clock.seats, left: Math.max(0, clock.end - Date.now()) };
+        if (late && late.seq === G.seq) view.late = late.seats;
         view.wins = wins.slice();
         view.again = [...again];
         syncAdvice();
@@ -155,7 +179,7 @@
         if (!tryRematch(seat)) schedule(); // quem saiu não segura a revanche dos outros
       },
       rename(seat, name) { G.names[seat] = name; },
-      pause() { paused = true; stopTimers(); clearTimeout(replyTimer); },
+      pause() { paused = true; clock = null; stopTimers(); clearTimeout(replyTimer); },
       resume() { if (paused) { paused = false; schedule(); } },
     };
   }

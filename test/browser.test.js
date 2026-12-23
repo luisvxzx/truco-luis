@@ -186,8 +186,8 @@ test('no fim da mão as cartas que sobraram só aparecem no treino', async () =>
   }
 });
 
-test('cada momento da mesa toca o seu som, e o mudo cala tudo', async () => {
-  const p = await player('Dona');
+// Anota em window.played o nome de cada som que a página toca.
+async function spySounds(p) {
   await p.evaluate(async () => {
     window.played = [];
     window.sizes = {};
@@ -211,9 +211,40 @@ test('cada momento da mesa toca o seu som, e o mudo cala tudo', async () => {
       if (this.buffer.sound) window.played.push(this.buffer.sound);
       return start.apply(this, a);
     };
+  });
+}
+
+test('manilha tem som próprio, mas coberta soa como carta comum', async () => {
+  const p = await player('Dona');
+  await spySounds(p);
+  await p.evaluate(() => {
+    const T = window.Truco, { newGame } = T;
+    T.newGame = (...a) => {
+      const G = newGame(...a);
+      G.turn = 0;
+      G.vira = { r: 0, s: 0 }; G.man = 1; // manilha: 5
+      G.hands = [[{ r: 2, s: 0 }, { r: 2, s: 1 }, { r: 2, s: 2 }], [{ r: 1, s: 3 }, { r: 1, s: 2 }, { r: 1, s: 1 }]];
+      return G;
+    };
+    T.bot = (G) => ({ t: 'play', i: 0, down: G.rounds.length > 0 });
+  });
+  await p.click('#btnBot');
+  await p.waitForFunction(() => window.ready === 2);
+  await p.locator('#hand .card:not([disabled])').first().click();
+  await p.click('[data-a=play]:not([disabled])');
+  await p.waitForFunction(() => window.played.length === 3);
+  assert.deepEqual(await p.evaluate(() => window.played), ['carta', 'manilha', 'carta']);
+  assert.ok(await p.locator('#cross .card.back').count());
+  assert.deepEqual(p.errors, []);
+});
+
+test('cada momento da mesa toca o seu som, e o mudo cala tudo', async () => {
+  const p = await player('Dona');
+  await spySounds(p);
+  await p.evaluate(() => {
     const T = window.Truco, { newGame } = T;
     T.newGame = (...a) => { const G = newGame(...a); G.turn = 0;
-      G.vira = { r: 0, s: 0 }; // manilha: 5
+      G.vira = { r: 0, s: 0 }; G.man = 1; // manilha: 5
       G.hands = [[{ r: 1, s: 3 }, { r: 2, s: 0 }, { r: 2, s: 1 }], [{ r: 3, s: 0 }, { r: 3, s: 1 }, { r: 3, s: 2 }]];
       return G;
     };
@@ -241,6 +272,45 @@ test('cada momento da mesa toca o seu som, e o mudo cala tudo', async () => {
   await p.waitForFunction(() => document.getElementById('flash').textContent.includes('Aceito'));
   assert.deepEqual(await p.evaluate(() => window.played), []);
   assert.deepEqual(p.errors, []);
+});
+
+test('carta coberta e tempo da jogada na mesa online', async () => {
+  const host = await player('Dona');
+  const ana = await player('Ana', `/?mesa=${await open(host, false)}`);
+  const pages = [host, ana];
+  for (const p of pages) await p.waitForSelector('#hand .card');
+  const turn = async (count) => {
+    for (const p of pages) await p.waitForFunction((n) => document.querySelectorAll('#hand .card').length + document.querySelectorAll('#topCards .card').length === n, count);
+    await Promise.race(pages.map((p) => p.waitForSelector('#hand .card:not(:disabled)')));
+    return await host.locator('#hand .card:not(:disabled)').count() ? [host, ana] : [ana, host];
+  };
+  let [now, other] = await turn(6);
+  assert.match(await now.textContent('#mine .clk'), /^(30|2\d) s$/);
+  assert.match(await other.textContent('#topWho .clk'), /^(30|2\d) s$/);
+  assert.equal(await now.locator('[data-a=cover]').count(), 0, 'na primeira rodada não aparece');
+  for (const left of [5, 4]) {
+    await now.locator('#hand .card').first().click();
+    await now.click('[data-a=play]');
+    [now, other] = await turn(left);
+  }
+  await now.locator('#hand .card').first().click();
+  await now.click('[data-a=cover]');
+  for (const p of pages) await p.waitForSelector('#cross .card.back');
+  for (const p of pages) assert.deepEqual(p.views.at(-1).table.map((t) => t.c), [{ h: 1 }]);
+  assert.deepEqual(pages.flatMap((p) => p.errors), []);
+});
+
+test('tempo esgotado: avisa e devolve a vez', async () => {
+  const quick = await start({ host: '127.0.0.1', tables: { turnMs: 1500 } });
+  try {
+    const host = await player('Dona');
+    await host.goto(`http://127.0.0.1:${quick.port}/`);
+    const code = await open(host, false);
+    const ana = await player('Ana');
+    await ana.goto(`http://127.0.0.1:${quick.port}/?mesa=${code}`);
+    for (const p of [host, ana]) await p.waitForFunction(() => document.getElementById('banner').textContent.includes('O tempo acabou'));
+    assert.deepEqual([...host.errors, ...ana.errors], []);
+  } finally { await quick.close(); }
 });
 
 test('provocar durante a partida e jogar a revanche', async () => {
