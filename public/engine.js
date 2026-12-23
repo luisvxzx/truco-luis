@@ -122,7 +122,7 @@
     return null;
   }
 
-  function act(G, p, a) {
+  function act(G, p, a, rnd) {
     if (!a || typeof a !== 'object' || !(p >= 0 && p < G.n)) return false;
     const t = team(p);
     switch (a.t) {
@@ -199,7 +199,7 @@
         G.sc = [0, 0];
         G.winner = -1;
         G.dealer = (G.dealer + 1) % G.n;
-        deal(G);
+        deal(G, rnd);
         return true;
       }
     }
@@ -228,10 +228,11 @@
     return false;
   }
 
-  // O que cada cadeira pode ver
-  function view(G, me) {
+  // O que cada cadeira pode ver. As cartas que sobraram na mão dos outros só aparecem no fim
+  // da mão com reveal (treino): entre pessoas, mostrar entregaria o blefe.
+  function view(G, me, reveal) {
+    const ended = G.phase === 'over' || G.phase === 'handover';
     const hand = G.hands[me].map((c) => (G.ferro ? { h: 1 } : c));
-    const open = G.phase === 'over' || G.phase === 'handover';
     const pp = (me + 2) % G.n;
     const partner = G.n === 4 && G.phase === 'onze' && G.onzeTeam === team(me) ? G.hands[pp] : null;
     return {
@@ -239,7 +240,8 @@
       vira: G.vira, rounds: G.rounds, table: G.table, roundW: G.roundW, roundTop: G.roundTop,
       level: G.level, val: handValue(G), pending: G.pending, noTruco: G.noTruco, ferro: G.ferro,
       onzeTeam: G.onzeTeam, lastRaiser: G.lastRaiser, result: G.result, winner: G.winner,
-      fx: G.fx, hand, counts: G.hands.map((h) => h.length), open: open ? G.hands : null, partner,
+      fx: G.fx, hand, counts: G.hands.map((h) => h.length), partner,
+      open: reveal && ended ? G.hands : null,
       seq: G.seq, canTruco: canTruco(G, me),
     };
   }

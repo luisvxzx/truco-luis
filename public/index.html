@@ -249,6 +249,7 @@ button.card.drag{position:fixed;margin:0;z-index:45;pointer-events:none;touch-ac
 </section>
 
 <script src="engine.js"></script>
+<script src="match.js"></script>
 <script src="room.js"></script>
 <script>
 {
@@ -256,6 +257,7 @@ const T = window.Truco;
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+const session = { get(k) { try { return sessionStorage.getItem(k); } catch { return null; } }, set(k, v) { try { sessionStorage.setItem(k, v); } catch {} } };
 const clean = (s, d) => String(s || '').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, '').trim().slice(0, 14) || d;
 
 const RULES = {
@@ -270,17 +272,14 @@ if (!cid) { cid = Math.random().toString(36).slice(2, 12); store.set('truco.cid'
 $('nick').value = store.get('truco.n') || '';
 
 // --- estado local ---
-let mode = null;          // 'bot' | 'host' | 'guest'
-let G = null;             // partida (treino e anfitrião)
+let mode = null;          // 'bot' (treino) | 'net' (mesa online)
+let match = null;         // partida do treino; na mesa online ela fica no servidor
 let V = null;             // visão na tela
 let sel = -1, handKey = '', lastFx = 0, fxInit = false, lastTblKey = '', lastTblCount = 0, tblReady = false, fxToken = 0, fxTimer = null;
 let drag = null, skipDrop = false;
 let audioCtx = null, muted = store.get('truco.mute') === '1';
-let advice = null, hintTimer = null;
-let room = null, net = null, myPeer = null;
-let seats = [], peersNow = new Map(), acks = {}, tableCode = '', tableN = 2, tableV = 'paulista';
-let hb = null, advTimer = null, botTimer = null;
-let lastViewKey = '', pendingAct = null, actTimer = null, lastStateAt = 0, watch = null, epoch = 0, hostEpoch = 0, hostPeer = null;
+let room = null, net = null, online = true, tableCode = '';
+let lastViewKey = '', pendingAct = null, actTimer = null, lastId = 0;
 
 // --- cartas ---
 function manOf(v) { return { v: v.v, man: v.vira ? (v.vira.r + 1) % 10 : -1 }; }
@@ -340,12 +339,10 @@ function waitScreen(html) { const w = $('wait'); if (html) { w.innerHTML = html;
 function banner(t) { const b = $('banner'); if (t) { b.textContent = t; b.classList.remove('hide'); } else b.classList.add('hide'); }
 
 function cleanup() {
-  clearInterval(hb); clearTimeout(advTimer); clearTimeout(botTimer); clearInterval(actTimer); clearInterval(watch); clearTimeout(hintTimer);
-  hb = advTimer = botTimer = actTimer = watch = hintTimer = null;
-  advice = null;
-  if (net) { try { net.leave(); } catch {} }
-  net = null; G = null; V = null; mode = null; hostPeer = null; pendingAct = null; lastViewKey = '';
-  seats = []; peersNow = new Map(); acks = {};
+  clearInterval(actTimer); actTimer = null;
+  if (match) match.pause();
+  if (net) net.leave();
+  net = null; online = true; match = null; V = null; mode = null; pendingAct = null; lastViewKey = '';
   sel = -1; handKey = ''; lastFx = 0; fxInit = false; lastTblKey = ''; lastTblCount = 0; tblReady = false;
   if (drag) { if (drag.ghost) drag.ghost.remove(); drag = null; }
   document.querySelectorAll('button.card.drag, button.card.parked').forEach((n) => n.remove());
@@ -357,6 +354,7 @@ function cleanup() {
 }
 function leave() {
   cleanup(); showLobby();
+  session.set('truco.mesa', '');
   if (location.search) history.replaceState(null, '', location.pathname); // saiu: o convite do link já era
 }
 
@@ -365,146 +363,103 @@ $('btnBot').onclick = () => {
   cleanup(); mode = 'bot';
   const n = players, me = nick();
   const names = n === 4 ? [me, 'Computador 1', 'Parceiro', 'Computador 2'] : [me, 'Computador'];
-  G = T.newGame(variant, names, n, null, names.map((x, i) => i > 0));
-  showGame(); changed();
+  match = window.TrucoMatch.create({ v: variant, names, bots: names.map((x, i) => i > 0), reveal: true, onChange: () => render(match.view(0)) });
+  showGame(); render(match.view(0)); match.resume();
 };
 
-// --- anfitrião ---
-function seatName(s) { return s ? (s.bot ? 'Computador' : s.name) : ''; }
-function present(s) { return !!s && (s.me || s.bot || peersNow.has(s.peer)); }
+// --- mesa online ---
+// A partida roda no servidor. Daqui saem só os pedidos (sendAct); a tela mostra o que ele manda.
+function connect(code, create) {
+  const name = nick(), n = players, v = variant;
+  return room.join(code, {
+    // Enquanto a mesa é só uma sala de espera, quem criou pode reabri-la se ela sumir do servidor.
+    hello: () => ({ name, cid, ...(create && (!V || V.lobby) ? { create, reopen: !!V, n, v } : {}) }),
+    onState,
+    onLink: (ok) => { online = ok; showBanner(); if (ok) pushAct(); },
+    onEnd: (why) => {
+      net = null; // o servidor já encerrou
+      const text = why === 'replaced' ? 'Você abriu essa mesa em outra aba. Continue por lá.'
+        : why === 'none' ? 'Essa mesa não existe mais. O jogo pode ter sido atualizado ou a mesa ficou vazia por muito tempo.'
+          : 'A conexão com a mesa foi encerrada.';
+      cleanup();
+      backScreen(`<p>${text}</p>`);
+    },
+  });
+}
+function backScreen(html) {
+  waitScreen(`${html}<button class="big sec" id="wBack">Voltar</button>`);
+  $('wBack').onclick = leave;
+}
+// O endereço passa a apontar para a mesa: recarregar a página volta para a partida.
+function entered(code) {
+  tableCode = code;
+  session.set('truco.mesa', code);
+  history.replaceState(null, '', '?mesa=' + code);
+}
+const inviteURL = () => `${location.origin}/?mesa=${tableCode}`;
 
 // Sorteia um código; se já houver mesa com ele, tenta outro.
 async function openTable() {
   for (let tries = 0; ; tries++) {
-    tableCode = String(Math.floor(1000 + Math.random() * 9000));
-    try { return await room.join('truco-' + tableCode, { create: true }); }
-    catch (e) { if (!e || e.code !== 'taken' || tries >= 9) throw e; }
+    const code = String(Math.floor(1000 + Math.random() * 9000));
+    try { net = await connect(code, true); return code; }
+    catch (e) { if (e.code !== 'taken' || tries >= 9) throw e; }
   }
 }
-const inviteURL = () => `${location.origin}/?mesa=${tableCode}`;
 
 $('btnCreate').onclick = async () => {
   if (!room) return;
-  cleanup(); mode = 'host'; epoch = Date.now();
-  tableN = players; tableV = variant;
-  const name = nick();
-  seats = Array.from({ length: tableN }, (_, i) => (i === 0 ? { me: true, name } : null));
+  cleanup(); mode = 'net';
   showGame();
   waitScreen('<p>Abrindo a mesa…</p>');
-  try { net = await openTable(); }
-  catch (e) { waitScreen('<p>Não consegui abrir a mesa. Tente de novo.</p><button class="big sec" id="wBack">Voltar</button>'); $('wBack').onclick = leave; return; }
-  try { await net.presence({ r: 'h', n: name }); } catch {}
-  net.onPeers(onHostPeers);
-  net.on('act', onGuestAct);
-  hb = setInterval(sendAll, 2000);
-  renderHostLobby();
+  try { entered(await openTable()); }
+  catch { backScreen('<p>Não consegui abrir a mesa. Tente de novo.</p>'); }
 };
 
-function onHostPeers(ch) {
-  const me = ch.peers.find((p) => p.sameTab); if (me) myPeer = me.peer;
-  peersNow = new Map(ch.peers.filter((p) => !p.isMe && p.presence && p.presence.r === 'g').map((p) => [p.peer, p.presence]));
-  for (const [peer, pr] of peersNow) {
-    const pc = typeof pr.cid === 'string' ? pr.cid.slice(0, 20) : '';
-    if (!pc) continue;
-    const nm = clean(pr.n, 'Amigo');
-    const s = seats.findIndex((x) => x && x.cid === pc);
-    if (s >= 0) {
-      if (G) G.bots[s] = false; // voltou: o computador devolve a cadeira
-      if (seats[s].peer !== peer || seats[s].name !== nm) {
-        seats[s].peer = peer; seats[s].name = nm;
-        if (G) G.names[s] = nm;
-      }
-    } else if (!G) {
-      const free = seats.findIndex((x) => x === null);
-      if (free >= 0) seats[free] = { cid: pc, peer, name: nm };
-    }
+function onState(m) {
+  const v = m.view;
+  lastId = Math.max(lastId, m.ack);
+  if (pendingAct && m.ack >= pendingAct.id) { pendingAct = null; clearInterval(actTimer); actTimer = null; }
+  const key = JSON.stringify(v) + '|' + !!pendingAct;
+  if (key === lastViewKey) return; // reenvio igual: não redesenha
+  lastViewKey = key;
+  if (v.lobby) { V = v; renderLobby(v); }
+  else {
+    if (!V || V.lobby) waitScreen('');
+    render(v);
   }
-  if (!G) {
-    // na sala de espera, quem saiu libera a cadeira
-    seats = seats.map((x) => (x && !x.me && !x.bot && !peersNow.has(x.peer) ? null : x));
-    if (tableN === 2 && seats.every(present)) startHost();
-    else renderHostLobby();
-  } else {
-    hostBanner();
-    changed(true);
-  }
-  sendAll();
+  showBanner();
+}
+function showBanner() {
+  if (mode !== 'net') return;
+  const gone = V && V.gone ? V.gone.map((i) => V.names[i]) : [];
+  banner(!online ? 'Sua conexão caiu. Tentando voltar…'
+    : gone.length ? `${gone.join(' e ')} saiu, mas pode voltar pelo mesmo código. Pra pôr o computador no lugar, abra o menu.` : '');
 }
 
-function hostBanner() {
-  const gone = seats.map((x, i) => (x && !present(x) && !G.bots[i] ? x.name : null)).filter(Boolean);
-  banner(gone.length ? `${gone.join(' e ')} saiu da mesa. Quando voltar com o mesmo código, continua de onde parou.` : '');
-}
-
-function startHost() {
-  if (!seats.every(present)) return;
-  G = T.newGame(tableV, seats.map(seatName), tableN, null, seats.map((x) => !!(x && x.bot)));
-  waitScreen('');
-  changed();
-}
-
-function onGuestAct(m) {
-  if (m.sameTab) return;
-  const d = m.data || {};
-  if (typeof d.id !== 'number' || typeof d.cid !== 'string') return;
-  const s = seats.findIndex((x) => x && !x.me && !x.bot && x.cid === d.cid && x.peer === m.peer);
-  if (s < 0) return;
-  const a = d.a || {};
-  if (G && (a.t === 'ask' || a.t === 'hint')) {
-    if (applyHint(s, a)) {
-      render(withAdvice(T.view(G, 0), 0));
-      sendAll();
-    }
-    return;
-  }
-  if (d.id <= (acks[d.cid] || 0)) { sendAll(); return; }
-  acks[d.cid] = d.id;
-  if (!G) {
-    if (a.t === 'sit' && a.seat > 0 && a.seat < tableN && seats[a.seat] === null) { seats[a.seat] = seats[s]; seats[s] = null; }
-    renderHostLobby(); sendAll(); return;
-  }
-  T.act(G, s, a);
-  changed();
-}
-
-function lobbyView(me) {
-  return { lobby: 1, n: tableN, v: tableV, code: tableCode, me, seats: seats.map((x) => (x ? { name: seatName(x), bot: !!x.bot } : null)) };
-}
-
-function sendAll() {
-  if (mode !== 'host' || !net) return;
-  const seated = new Set();
-  seats.forEach((x, i) => {
-    if (!x || x.me || x.bot || !peersNow.has(x.peer)) return;
-    seated.add(x.peer);
-    const view = G ? withAdvice(T.view(G, i), i) : lobbyView(i);
-    net.emit('st', { e: epoch, gp: x.peer, ack: acks[x.cid] || 0, view }).catch(() => {});
-  });
-  for (const peer of peersNow.keys()) if (!seated.has(peer)) net.emit('st', { e: epoch, gp: peer, full: 1 }).catch(() => {});
-}
-
-function seatsHTML(list, me, canTap) {
+function seatsHTML(v, canTap) {
+  const list = v.seats;
   const tile = (i) => {
     const x = list[i];
-    const you = i === me;
+    const you = i === v.me;
     const label = x ? esc(x.name) : 'Vazio';
-    const sub = you ? 'você' : x ? (x.bot ? 'completa a mesa' : (i === 0 ? 'criou a mesa' : 'na mesa')) : (canTap(i) ? (mode === 'host' ? 'tocar: computador' : 'tocar pra sentar') : 'esperando');
+    const sub = you ? 'você' : x ? (x.bot ? 'completa a mesa' : (x.away ? 'saiu, pode voltar' : i === v.owner ? 'comanda a mesa' : 'na mesa')) : (canTap(i) ? (v.me === v.owner ? 'tocar: computador' : 'tocar pra sentar') : 'esperando');
     return `<button class="seat ${x ? '' : 'free'} ${you ? 'you' : ''}" data-seat="${i}" ${canTap(i) ? '' : 'disabled'}><b>${label}</b><small>${sub}</small></button>`;
   };
   if (list.length === 2) return `<div class="seats">${tile(0)}${tile(1)}</div>`;
   return `<div class="seats"><div class="team"><h3>Dupla 1</h3>${tile(0)}${tile(2)}</div><div class="team"><h3>Dupla 2</h3>${tile(1)}${tile(3)}</div></div>`;
 }
 
-function renderHostLobby() {
-  if (mode !== 'host' || G) return;
-  const ready = seats.every(present);
-  const list = seats.map((x) => (x ? { name: seatName(x), bot: !!x.bot } : null));
-  const tap = (i) => i > 0 && (seats[i] === null || (seats[i] && seats[i].bot));
-  const four = tableN === 4;
-  waitScreen(`<p>Código da mesa</p><div class="codebig">${tableCode}</div>
+function renderLobby(v) { if (v.me === v.owner) renderOwnerLobby(v); else renderGuestLobby(v); }
+function renderOwnerLobby(v) {
+  tableCode = v.code;
+  const ready = v.seats.every((x) => x && !x.away);
+  const tap = (i) => !v.seats[i] || v.seats[i].bot;
+  const four = v.n === 4;
+  waitScreen(`<p>Código da mesa</p><div class="codebig">${esc(v.code)}</div>
     <p>${four ? 'Convide os outros três pelo link, ou passe o código pra digitarem na tela inicial. Quem fica na mesma dupla joga de frente.' : 'Convide seu amigo pelo link, ou passe o código pra ele digitar na tela inicial.'}</p>
-    ${four ? seatsHTML(list, 0, tap) : ''}
-    <p style="font-size:13px">Truco ${tableV} · ${four ? (ready ? 'mesa completa' : 'toque numa cadeira vazia pra pôr o computador') : 'aguardando…'}</p>
+    ${four ? seatsHTML(v, tap) : ''}
+    <p style="font-size:13px">Truco ${esc(v.v)} · ${four ? (ready ? 'mesa completa' : 'toque numa cadeira vazia pra pôr o computador') : 'aguardando…'}</p>
     ${four ? `<button class="big pri" id="wStart" ${ready ? '' : 'disabled'}>Começar</button>` : ''}
     <button class="big ${four && ready ? 'sec' : 'pri'}" id="wInvite">Convidar pelo WhatsApp</button><div class="duo"><button class="big sec" id="wCopy">Copiar link</button><button class="big sec" id="wBack">Cancelar</button></div>`);
   $('wCopy').onclick = () => { try { navigator.clipboard.writeText(inviteURL()).then(() => { $('wCopy').textContent = 'Copiado'; }, () => {}); } catch {} };
@@ -513,12 +468,10 @@ function renderHostLobby() {
     window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank', 'noopener');
   };
   $('wBack').onclick = leave;
-  if ($('wStart')) $('wStart').onclick = startHost;
+  if ($('wStart')) $('wStart').onclick = () => sendAct({ t: 'start' });
   $('wait').querySelectorAll('.seat').forEach((b) => b.onclick = () => {
     const i = +b.dataset.seat;
-    if (!tap(i)) return;
-    seats[i] = seats[i] ? null : { bot: true };
-    renderHostLobby(); sendAll();
+    if (tap(i)) sendAct({ t: 'bot', seat: i });
   });
 }
 
@@ -528,7 +481,7 @@ function openInvite() {
   const code = new URLSearchParams(location.search).get('mesa');
   if (mode || !/^\d{4}$/.test(code || '')) return;
   $('code').value = code;
-  if (clean($('nick').value, '')) { $('btnJoin').click(); return; }
+  if (clean($('nick').value, '') || session.get('truco.mesa') === code) { $('btnJoin').click(); return; }
   $('netNote').textContent = `Você foi convidado pra mesa ${code}. Digite seu nome e toque em Entrar.`;
   $('nick').focus();
 }
@@ -537,160 +490,48 @@ $('btnJoin').onclick = async () => {
   const code = $('code').value;
   if (!room) return;
   if (!/^\d{4}$/.test(code)) { $('netNote').textContent = 'Digite os 4 números do código.'; $('code').focus(); return; }
-  cleanup(); mode = 'guest';
-  const name = nick();
+  cleanup(); mode = 'net';
   showGame();
   waitScreen(`<p>Entrando na mesa ${esc(code)}…</p>`);
-  try { net = await room.join('truco-' + code); }
-  catch (e) { waitScreen(`<p>Não consegui entrar. Tente de novo.</p><p style="font-size:12px">(código: ${esc(e && (e.code || e.message))})</p><button class="big sec" id="wBack">Voltar</button>`); $('wBack').onclick = leave; return; }
-  try { await net.presence({ r: 'g', n: name, cid }); } catch {}
-  net.onPeers((ch) => { const me = ch.peers.find((p) => p.sameTab); if (me) myPeer = me.peer; });
-  net.on('st', (m) => {
-    if (m.isMe) return;
-    const d = m.data || {};
-    if (!myPeer || d.gp !== myPeer) return;
-    if (hostPeer && m.peer !== hostPeer && Date.now() - lastStateAt < 8000) return;
-    if (d.full) {
-      if (!V) { waitScreen('<p>Essa mesa está cheia ou a partida já começou.</p><button class="big sec" id="wBack">Voltar</button>'); $('wBack').onclick = leave; }
-      return;
-    }
-    const v = d.view;
-    if (!v || typeof v !== 'object') return;
-    if (V && !V.lobby && !v.lobby && d.e === hostEpoch && v.seq < V.seq) return;
-    hostPeer = m.peer; hostEpoch = d.e; lastStateAt = Date.now();
-    banner('');
-    if (pendingAct && d.ack >= pendingAct.id) { pendingAct = null; clearInterval(actTimer); actTimer = null; }
-    const key = JSON.stringify(v) + '|' + !!pendingAct;
-    if (key === lastViewKey) return; // reenvio igual: não redesenha
-    lastViewKey = key;
-    if (v.lobby) { V = v; renderGuestLobby(v); }
-    else { waitScreen(''); render(v); }
-  });
-  const t0 = Date.now();
-  watch = setInterval(() => {
-    if (!V && Date.now() - t0 > 9000 && !$('wait').querySelector('#wBack')) { waitScreen(`<p>Ainda não achei a mesa ${esc(code)}. Confira o código e se quem criou está com a tela da mesa aberta.</p><button class="big sec" id="wBack">Voltar</button>`); $('wBack').onclick = leave; }
-    if (V && Date.now() - lastStateAt > 7000) banner('Sem sinal de quem criou a mesa. Esperando voltar…');
-  }, 1500);
+  try { net = await connect(code, false); entered(code); }
+  catch (e) {
+    backScreen(e.code === 'none' ? `<p>Não achei a mesa ${esc(code)}. Confira o código com quem criou.</p>`
+      : e.code === 'full' ? '<p>Essa mesa está cheia ou a partida já começou.</p>'
+        : `<p>Não consegui entrar. Tente de novo.</p><p style="font-size:12px">(código: ${esc(e.code)})</p>`);
+  }
 };
 
 function renderGuestLobby(v) {
-  const tap = (i) => v.seats[i] === null && i > 0 && !pendingAct;
+  const tap = (i) => v.seats[i] === null;
   waitScreen(`<p>Mesa ${esc(v.code)} · truco ${esc(v.v)}</p>
-    ${v.n === 4 ? seatsHTML(v.seats, v.me, tap) + '<p style="font-size:13px">Toque numa cadeira vazia pra trocar de lugar. Quem fica na mesma coluna é dupla.</p>' : ''}
-    <p>Esperando ${esc(v.seats[0] ? v.seats[0].name : 'quem criou')} começar…</p>
+    ${v.n === 4 ? seatsHTML(v, tap) + '<p style="font-size:13px">Toque numa cadeira vazia pra trocar de lugar. Quem fica na mesma coluna é dupla.</p>' : ''}
+    <p>Esperando ${esc(v.seats[v.owner] ? v.seats[v.owner].name : 'quem criou')} começar…</p>
     <button class="big sec" id="wBack">Sair</button>`);
   $('wBack').onclick = leave;
-  $('wait').querySelectorAll('.seat').forEach((b) => b.onclick = () => { const i = +b.dataset.seat; if (tap(i)) guestSend({ t: 'sit', seat: i }); });
+  $('wait').querySelectorAll('.seat').forEach((b) => b.onclick = () => { const i = +b.dataset.seat; if (tap(i)) sendAct({ t: 'sit', seat: i }); });
 }
 
-function guestSend(a) {
-  pendingAct = { id: Date.now(), a, cid };
-  const push = () => {
-    if (net && pendingAct) net.emit('act', pendingAct).catch(() => {});
-  };
-  push();
-  clearInterval(actTimer); actTimer = setInterval(push, 1200);
+// Reenvia até o servidor confirmar; seq diz qual momento da partida eu estava vendo.
+function sendAct(a) {
+  lastId = Math.max(Date.now(), lastId + 1);
+  pendingAct = { op: 'act', id: lastId, seq: V ? V.seq : undefined, a };
+  lastViewKey = '';
+  pushAct();
+  clearInterval(actTimer); actTimer = setInterval(pushAct, 1200);
 }
+function pushAct() { if (net && pendingAct) net.send(pendingAct); }
 
 // --- ações da tela ---
 function doAct(a) {
-  if (mode === 'guest') {
-    guestSend(a);
-    document.querySelectorAll('#acts .act, #hand .card').forEach((b) => { b.disabled = true; });
-    if (a.t === 'play') { const el = $('hand').children[a.i]; if (el) el.style.opacity = '.3'; }
-    return;
-  }
-  if (!G) return;
-  if (T.act(G, 0, a)) changed();
-}
-function pendingKey() {
-  return G && G.pending ? G.pending.by + ':' + G.pending.to + ':' + G.pending.team : '';
-}
-function syncAdvice() {
-  if (advice && (!G || G.phase !== 'play' || !G.pending || advice.callId !== pendingKey())) advice = null;
-}
-function adviceFor(seat) {
-  syncAdvice();
-  if (!advice || (seat !== advice.from && seat !== advice.to)) return null;
-  return {
-    role: seat === advice.from ? 'ask' : 'answer',
-    from: advice.from,
-    suggestion: advice.suggestion,
-    canUp: !!(G.pending && G.pending.to < 4),
-    up: G.pending ? (T.CALLS[G.pending.to + 1] || '') : '',
-  };
-}
-function withAdvice(v, seat) {
-  const a = adviceFor(seat);
-  if (a) v.advice = a;
-  return v;
-}
-function maybeBotHint() {
-  if (!advice || advice.suggestion || !G || !G.bots[advice.to]) return;
-  const callId = advice.callId, to = advice.to;
-  clearTimeout(hintTimer);
-  hintTimer = setTimeout(() => {
-    if (!G || !advice || advice.callId !== callId || advice.suggestion) return;
-    const a = T.bot(G, to); // opina pelas próprias cartas, com o mesmo critério de quando decide
-    if (a && a.t === 'resp' && applyHint(to, { t: 'hint', r: a.r })) {
-      render(withAdvice(T.view(G, 0), 0));
-      sendAll();
-    }
-  }, 900);
-}
-function applyHint(seat, a) {
-  if (!G || G.n !== 4 || G.phase !== 'play' || !G.pending || !(seat >= 0 && seat < 4)) return false;
-  if (seat % 2 === G.pending.team) return false;
-  const key = pendingKey();
-  syncAdvice();
-  if (a.t === 'ask') {
-    if (advice && advice.callId === key) return false;
-    advice = { callId: key, from: seat, to: (seat + 2) % 4, suggestion: null };
-    maybeBotHint();
-    return true;
-  }
-  if (a.t !== 'hint' || !advice || advice.callId !== key || advice.to !== seat) return false;
-  if (a.r !== 'ok' && a.r !== 'run' && a.r !== 'up') return false;
-  if (a.r === 'up' && G.pending.to >= 4) return false;
-  if (advice.suggestion === a.r) return false;
-  advice.suggestion = a.r;
-  return true;
+  if (match) { match.act(0, a); return; }
+  if (!net) return;
+  sendAct(a);
+  document.querySelectorAll('#acts .act, #hand .card').forEach((b) => { b.disabled = true; });
+  if (a.t === 'play') { const el = $('hand').children[a.i]; if (el) el.style.opacity = '.3'; }
 }
 function doHint(a) {
-  if (!V || V.n !== 4) return;
-  if (mode === 'guest') {
-    if (net) net.emit('act', { id: Date.now(), cid, a, hint: 1 }).catch(() => {});
-    return;
-  }
-  if (applyHint(0, a)) {
-    render(withAdvice(T.view(G, 0), 0));
-    sendAll();
-  }
-}
-
-function changed(quiet) {
-  if (!G) return;
-  if (!quiet) G.seq++;
-  render(withAdvice(T.view(G, 0), 0));
-  if (!quiet) sendAll();
-  schedule();
-}
-function schedule() {
-  clearTimeout(advTimer);
-  if (G.phase === 'reveal' || G.phase === 'handover') {
-    const s = G.seq;
-    advTimer = setTimeout(() => { if (G && G.seq === s) { T.advance(G); changed(); } }, G.phase === 'reveal' ? 1400 : 2700);
-  }
-  clearTimeout(botTimer);
-  const p = T.botTurn(G);
-  if (p >= 0) {
-    const s = G.seq;
-    botTimer = setTimeout(() => {
-      if (!G || G.seq !== s) return;
-      const a = T.bot(G, p);
-      if (a && T.act(G, p, a)) changed();
-    }, 750 + Math.random() * 550);
-  }
+  if (match) match.act(0, a);
+  else if (net) net.send({ op: 'act', a });
 }
 
 // --- desenho da partida ---
@@ -845,8 +686,8 @@ function render(v) {
 
   if (v.phase === 'over') {
     const won = v.winner === myT;
-    waitScreen(`<div class="end"><h2>${won ? 'Ganhou.' : 'Perdeu.'}</h2></div><p>${n === 4 ? 'Nós' : 'Você'} ${v.sc[myT]} × ${v.sc[opT]} ${n === 4 ? 'eles' : them}</p>${mode === 'guest' ? '<p>Esperando quem criou a mesa começar outra…</p>' : '<button class="big pri" id="wAgain">Jogar de novo</button>'}<button class="big sec" id="wBack">Sair da mesa</button>`);
-    if ($('wAgain')) $('wAgain').onclick = () => { waitScreen(''); doAct({ t: 'again' }); };
+    waitScreen(`<div class="end"><h2>${won ? 'Ganhou.' : 'Perdeu.'}</h2></div><p>${n === 4 ? 'Nós' : 'Você'} ${v.sc[myT]} × ${v.sc[opT]} ${n === 4 ? 'eles' : them}</p><button class="big pri" id="wAgain">Jogar de novo</button><button class="big sec" id="wBack">Sair da mesa</button>`);
+    $('wAgain').onclick = () => { waitScreen(''); doAct({ t: 'again' }); };
     $('wBack').onclick = leave;
   } else if ($('wait').querySelector('.end')) waitScreen('');
 }
@@ -1143,19 +984,19 @@ $('acts').addEventListener('click', (e) => {
 $('btnMenu').onclick = () => {
   const v = V && V.v ? V.v : variant;
   const n = V && V.n ? V.n : players;
-  const gone = mode === 'host' && G ? seats.map((x, i) => (x && !present(x) && !G.bots[i] ? i : -1)).filter((i) => i >= 0) : [];
+  const gone = V && V.gone ? V.gone : [];
   const s = $('sheet');
   s.innerHTML = `<div class="in"><h2>Truco ${v}${n === 4 ? ' em duplas' : ''}</h2><ul>${v === 'mineiro'
     ? '<li>Manilhas fixas, da mais forte: 4♣ (zap), 7♥, A♠ (espadilha), 7♦.</li><li>Depois: 3, 2, A, K, J, Q, 7, 6, 5, 4.</li><li>Mão vale 2. Truco 4, seis 6, nove 10, doze 12.</li><li>Mão de dez: quem tem 10 vê as cartas e decide se joga valendo 4 ou corre e dá 2. Sem truco.</li>'
     : '<li>A carta virada define a manilha: a seguinte na ordem 4, 5, 6, 7, Q, J, K, A, 2, 3.</li><li>Entre manilhas: ♣ > ♥ > ♠ > ♦.</li><li>Mão vale 1. Truco 3, seis 6, nove 9, doze 12.</li><li>Mão de onze: quem tem 11 vê as cartas e decide se joga valendo 3 ou corre e dá 1. Sem truco.</li>'}
     ${n === 4 ? '<li>Duplas: seu parceiro fica à sua frente. Qualquer um da dupla pode pedir, aceitar, aumentar ou correr.</li><li>Na mão de onze/dez, a dupla na beira vê as cartas uma da outra.</li><li>Se as maiores cartas da rodada forem de duplas diferentes, a rodada empata.</li>' : ''}
     <li>Correr de um pedido dá ao outro lado o valor que a mão já tinha.</li><li>Empatou a primeira, quem fizer a segunda leva. Empatou depois, leva quem fez a primeira.</li><li>Os dois lados na beira do jogo: mão de ferro, com as cartas cobertas.</li><li>Carta com bolinha roxa é manilha.</li></ul>
-    ${gone.map((i) => `<button class="big sec" data-sub="${i}">Pôr o computador no lugar de ${esc(G.names[i])}</button>`).join('')}
+    ${gone.map((i) => `<button class="big sec" data-sub="${i}">Pôr o computador no lugar de ${esc(V.names[i])}</button>`).join('')}
     <button class="big sec" id="sClose">Voltar ao jogo</button><button class="big sec" id="sLeave" style="color:var(--lose)">Sair da mesa</button></div>`;
   s.classList.remove('hide');
   $('sClose').onclick = () => s.classList.add('hide');
   $('sLeave').onclick = leave;
-  s.querySelectorAll('[data-sub]').forEach((b) => b.onclick = () => { const i = +b.dataset.sub; if (G) { G.bots[i] = true; hostBanner(); changed(); } s.classList.add('hide'); });
+  s.querySelectorAll('[data-sub]').forEach((b) => b.onclick = () => { sendAct({ t: 'sub', seat: +b.dataset.sub }); s.classList.add('hide'); });
   s.onclick = (e) => { if (e.target === s) s.classList.add('hide'); };
 };
 }

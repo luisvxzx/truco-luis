@@ -3,84 +3,171 @@ import assert from 'node:assert/strict';
 import WebSocket from 'ws';
 import { start } from '../server.js';
 
+const T = globalThis.Truco;
 let app;
-before(async () => { app = await start({ host: '127.0.0.1', graceMs: 60, emptyMs: 60 }); });
+before(async () => {
+  app = await start({ host: '127.0.0.1', tables: { graceMs: 60, ownerMs: 200, emptyMs: 400, speed: 0.002 } });
+});
 after(() => app.close());
 
 const id = (n) => String(n).padStart(16, '0');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+let lastId = 0;
 
-async function client(room, peer, extra = {}) {
+async function client(code, n, extra = {}) {
   const ws = new WebSocket(`ws://127.0.0.1:${app.port}/ws`);
   const log = [];
   ws.on('message', (raw) => log.push(JSON.parse(raw)));
   await new Promise((r) => ws.once('open', r));
   const send = (o) => ws.send(JSON.stringify(o));
-  send({ op: 'join', room, peer, ...extra });
+  send({ op: 'join', code, peer: id(n), cid: `cid${n}cid`, name: `J${n}`, ...extra });
   const until = async (fn) => {
-    for (let i = 0; i < 200; i++) { const m = log.findLast(fn); if (m) return m; await wait(10); }
-    throw new Error('mensagem não chegou');
+    for (let i = 0; i < 300; i++) { const m = log.findLast(fn); if (m) return m; await wait(10); }
+    throw new Error('mensagem não chegou: ' + fn);
   };
-  return { ws, log, send, until };
+  const me = {
+    ws, log, send, until,
+    state: (fn = () => true) => until((m) => m.op === 'st' && fn(m.view)).then((m) => m.view),
+    view: () => log.findLast((m) => m.op === 'st')?.view,
+    act: (a, seq) => { const msg = { op: 'act', id: ++lastId, seq: seq ?? me.view()?.seq, a }; send(msg); return msg; },
+    done: (msg) => until((m) => m.op === 'st' && m.ack >= msg.id),
+    err: () => until((m) => m.op === 'err').then((m) => m.code),
+  };
+  return me;
 }
 
-async function table(room) {
-  const host = await client(room, id(1), { create: true, presence: { r: 'h', n: 'Dona' } });
-  await host.until((m) => m.op === 'hello');
-  const a = await client(room, id(2), { presence: { r: 'g', n: 'A', cid: 'cidaaaa' } });
-  const b = await client(room, id(3), { presence: { r: 'g', n: 'B', cid: 'cidbbbb' } });
-  const list = await host.until((m) => m.op === 'peers' && m.peers.filter((p) => p.presence).length === 3);
-  await b.until((m) => m.op === 'hello');
-  const pub = (n) => list.peers.find((p) => p.presence.n === n).peer;
-  return { host, a, b, pub };
+async function duel(code) {
+  const a = await client(code, 1, { create: true, n: 2, v: 'paulista' });
+  await a.state((v) => v.lobby);
+  const b = await client(code, 2);
+  await a.state((v) => !v.lobby);
+  await b.state((v) => !v.lobby);
+  return [a, b];
+}
+// Joga como o computador jogaria, mas só com o que a cadeira enxerga.
+function simple(v) {
+  const mine = v.me % 2;
+  if (v.phase === 'onze') return v.onzeTeam === mine ? { t: 'onze', r: 'play' } : null;
+  if (v.phase !== 'play') return null;
+  if (v.pending) return v.pending.team === mine ? null : { t: 'resp', r: 'ok' };
+  if (v.turn !== v.me) return null;
+  return v.canTruco && v.seq % 5 === 0 ? { t: 'truco' } : { t: 'play', i: 0 };
 }
 
-test('cada visão da partida chega só ao dono da cadeira', async () => {
-  const { host, a, b, pub } = await table('truco-1001');
-  host.send({ op: 'emit', event: 'st', data: { gp: pub('A'), view: { hand: 'de A' } } });
-  host.send({ op: 'emit', event: 'st', data: { gp: pub('B'), view: { hand: 'de B' } } });
-  const got = await b.until((m) => m.event === 'st');
-  await a.until((m) => m.event === 'st');
-  assert.equal(got.data.view.hand, 'de B');
-  assert.equal(got.data.gp, id(3), 'o convidado reconhece o próprio id');
-  assert.equal(a.log.filter((m) => m.event === 'st').length, 1);
-  assert.equal(b.log.filter((m) => m.event === 'st').length, 1);
+test('partidas inteiras pelo servidor, sem nenhuma visão com carta alheia', async () => {
+  for (const [k, n] of [2, 4].entries()) {
+    const code = String(2000 + k);
+    const ps = [await client(code, 1, { create: true, n, v: 'mineiro' })];
+    await ps[0].state();
+    for (let i = 2; i <= n; i++) ps.push(await client(code, i));
+    if (n === 4) {
+      await ps[0].state((v) => v.lobby && v.seats.every(Boolean));
+      ps[0].act({ t: 'start' });
+    }
+    for (const p of ps) p.ws.on('message', () => {
+      const v = p.view();
+      const a = v && !v.lobby && v.seq !== p.played && simple(v);
+      if (a) { p.played = v.seq; p.act(a); }
+    });
+    for (const p of ps) { const v = await p.state((x) => !x.lobby); const a = v.seq === 0 && p.played === undefined && simple(v); if (a) { p.played = 0; p.act(a); } }
+    await ps[0].state((v) => v.phase === 'over');
+    for (const p of ps) for (const m of p.log.filter((x) => x.op === 'st' && !x.view.lobby)) {
+      const v = m.view;
+      assert.equal(v.hands, undefined);
+      assert.equal(v.open, null, 'nem no fim da mão');
+      assert.equal(v.hand.length, v.counts[v.me]);
+      if (v.partner) assert.ok(v.phase === 'onze' && v.onzeTeam === v.me % 2);
+    }
+    ps[1].act({ t: 'again' }); // qualquer um pode começar outra
+    await ps[0].state((v) => v.phase !== 'over' && v.sc[0] + v.sc[1] === 0 && v.seq > 5);
+    for (const p of ps) p.send({ op: 'leave' });
+  }
 });
 
-test('convidado não vê id nem cid dos outros, e não se passa por anfitrião', async () => {
-  const { host, a, b, pub } = await table('truco-1002');
-  const seen = JSON.stringify(b.log);
-  assert.ok(!seen.includes(id(1)) && !seen.includes(id(2)), 'ids privados');
-  assert.ok(!seen.includes('cidaaaa'), 'cid privado');
-  b.send({ op: 'presence', presence: { r: 'h', n: 'Falso' }, req: 7 });
-  await b.until((m) => m.op === 'presence_ok' && m.req === 7);
-  b.send({ op: 'emit', event: 'st', data: { gp: pub('A'), view: {} } });
-  a.send({ op: 'emit', event: 'act', data: { id: 1, a: { t: 'truco' } } });
-  const act = await host.until((m) => m.event === 'act');
-  assert.equal(act.from, pub('A'));
+test('jogada fora da vez, repetida ou atrasada não vale', async () => {
+  const [a, b] = await duel('2010');
+  const first = a.view().turn === 0 ? a : b;
+  const other = first === a ? b : a;
+  await other.done(other.act({ t: 'play', i: 0 }));
+  assert.equal(a.view().table.length, 0);
+  await first.done(first.act({ t: 'play', i: 0 }, first.view().seq + 1));
+  assert.equal(a.view().table.length, 0, 'seq diferente');
+  const msg = first.act({ t: 'play', i: 0 });
+  first.send(msg);
+  first.send(msg);
+  await other.state((v) => v.table.length === 1);
   await wait(50);
-  assert.ok(!a.log.some((m) => m.event === 'st'), 'só o anfitrião manda a partida');
-  assert.ok(!b.log.some((m) => m.event === 'act'), 'jogadas só para o anfitrião');
+  assert.equal(first.view().counts[first.view().me], 2);
+  for (const bad of [null, 'x', { t: 'sub', seat: 0 }, { t: 'sub', seat: 9 }, { t: 'play', i: -4 }, { t: 'hint', r: 'zz' }]) other.act(bad);
+  await wait(50);
+  assert.equal(other.view().bots.some(Boolean), false, 'não troca quem está na mesa');
+  for (const p of [a, b]) p.send({ op: 'leave' });
 });
 
-test('código em uso é recusado; livre de novo depois que a mesa esvazia', async () => {
-  const one = await client('truco-1003', id(1), { create: true });
-  await one.until((m) => m.op === 'hello');
-  const two = await client('truco-1003', id(2), { create: true });
-  assert.equal((await two.until((m) => m.op === 'err')).code, 'taken');
-  one.send({ op: 'leave' });
-  await wait(200);
-  const three = await client('truco-1003', id(3), { create: true });
-  await three.until((m) => m.op === 'hello');
+test('quem criou a mesa cai e volta para a mesma partida, com as mesmas cartas', async () => {
+  const [a, b] = await duel('2020');
+  const { hand, vira } = a.view();
+  a.ws.terminate();
+  await b.state((v) => v.gone?.includes(0));
+  b.act({ t: 'sub', seat: 0 });
+  await b.state((v) => v.bots[0] && !v.gone.length);
+  // outra aba do mesmo aparelho: reconhecido pelo cid
+  const back = await client('2020', 9, { cid: 'cid1cid', name: 'J1' });
+  const v = await back.state();
+  assert.equal(v.me, 0);
+  assert.equal(v.bots[0], false, 'o computador devolveu a cadeira');
+  assert.deepEqual(v.vira, vira);
+  assert.ok(v.hand.every((c) => hand.some((h) => T.power(v, h) === T.power(v, c) && h.s === c.s)));
+  back.send({ op: 'leave' });
+  await b.state((x) => x.gone.includes(0));
+  b.send({ op: 'leave' });
+  await wait(30);
+  assert.equal(await (await client('2020', 3)).err(), 'none');
 });
 
-test('anfitrião que caiu volta para a própria mesa', async () => {
-  const { host, a, pub } = await table('truco-1004');
-  const pubA = pub('A');
-  host.ws.terminate();
+test('todos caem: a mesa espera um tempo e depois some', async () => {
+  const [a, b] = await duel('2030');
+  a.ws.terminate(); b.ws.terminate();
   await wait(150);
-  const back = await client('truco-1004', id(1), { presence: { r: 'h', n: 'Dona' } });
-  await back.until((m) => m.op === 'hello');
-  back.send({ op: 'emit', event: 'st', data: { gp: pubA, view: 1 } });
-  await a.until((m) => m.event === 'st');
+  const back = await client('2030', 2);
+  assert.equal((await back.state()).me, 1);
+  back.ws.terminate();
+  await wait(700);
+  assert.equal(await (await client('2030', 2)).err(), 'none');
+});
+
+test('sala de espera: criador ausente guarda o lugar, depois o comando passa', async () => {
+  const a = await client('2040', 1, { create: true, n: 4 });
+  await a.state();
+  a.act({ t: 'bot', seat: 3 });
+  await a.state((v) => v.seats[3]?.bot);
+  a.ws.terminate();
+  const b = await client('2040', 2);
+  await b.state((v) => v.seats[0]?.away);
+  b.act({ t: 'bot', seat: 2 });
+  b.act({ t: 'start' });
+  await wait(30);
+  assert.ok(b.view().lobby && b.view().seats[2] === null, 'só quem comanda mexe nas cadeiras');
+  await b.state((v) => v.seats[0] === null && v.owner === v.me);
+  const back = await client('2040', 1, { create: true, reopen: true, n: 4 });
+  assert.equal((await back.state()).me, 0, 'voltou como participante');
+  assert.equal(back.view().owner, 1);
+  back.act({ t: 'sit', seat: 2 });
+  await b.state((v) => v.seats[0] === null && v.seats[2]?.name === 'J1');
+  for (const p of [back, b]) p.send({ op: 'leave' });
+});
+
+test('códigos: em uso, inexistente, mesa cheia e mesa livre de novo', async () => {
+  const [a, b] = await duel('2050');
+  assert.equal(await (await client('2050', 5, { create: true })).err(), 'taken');
+  assert.equal(await (await client('2050', 6)).err(), 'full');
+  assert.equal(await (await client('2051', 6)).err(), 'none');
+  assert.equal(await (await client('../x', 6)).err(), 'bad_join');
+  const seen = JSON.stringify(b.log);
+  assert.ok(!seen.includes(id(1)) && !seen.includes('cid1cid'), 'credenciais dos outros são privadas');
+  a.send({ op: 'leave' }); b.send({ op: 'leave' });
+  await wait(30);
+  const again = await client('2050', 5, { create: true });
+  assert.equal((await again.state()).lobby, 1);
+  again.send({ op: 'leave' });
 });
