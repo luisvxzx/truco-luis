@@ -20,11 +20,11 @@ function cleanName(value) {
 }
 
 /* Uma conexão é { send(obj), close(code, reason) }.
-   graceMs: tolerância a quedas curtas antes de avisar os outros.
+   graceMs: tolerância a quedas curtas (recarregar a página) antes de o computador assumir.
    ownerMs: na sala de espera, quanto tempo guardar o lugar de quem criou a mesa
             (no celular, ir ao WhatsApp mandar o convite costuma derrubar a conexão).
    emptyMs: quanto tempo a mesa sobrevive sem ninguém conectado. */
-export function createTables({ graceMs = 15_000, ownerMs = 180_000, emptyMs = 600_000, speed = 1 } = {}) {
+export function createTables({ graceMs = 10_000, ownerMs = 180_000, emptyMs = 600_000, speed = 1 } = {}) {
   const tables = new Map();
   const where = new Map(); // conexão -> { table, seat }
 
@@ -39,8 +39,7 @@ export function createTables({ graceMs = 15_000, ownerMs = 180_000, emptyMs = 60
 
   function viewFor(t, i) {
     if (t.match) {
-      const gone = [];
-      t.seats.forEach((s, k) => { if (isHuman(s) && s.away && !t.match.isBot(k)) gone.push(k); });
+      const gone = t.seats.flatMap((s, k) => (isHuman(s) && s.away ? [k] : [])); // o computador joga por eles
       return { ...t.match.view(i), gone };
     }
     return {
@@ -109,10 +108,9 @@ export function createTables({ graceMs = 15_000, ownerMs = 180_000, emptyMs = 60
   function markAway(t, seat) {
     seat.timer = null;
     seat.away = true;
-    if (!t.match) {
-      if (t.owner === seat) holdOwner(t);
-      else freeSeat(t, seat);
-    }
+    if (t.match) t.match.setBot(t.seats.indexOf(seat), true);
+    else if (t.owner === seat) holdOwner(t);
+    else freeSeat(t, seat);
     broadcast(t);
   }
 
@@ -207,8 +205,6 @@ export function createTables({ graceMs = 15_000, ownerMs = 180_000, emptyMs = 60
     seat.ack = msg.id;
     if (!t.match) {
       lobbyAct(t, seat, a);
-    } else if (a.t === 'sub') {
-      if (Number.isInteger(a.seat) && isHuman(t.seats[a.seat]) && t.seats[a.seat].away) t.match.setBot(a.seat, true);
     } else if (msg.seq === t.match.seq && t.match.act(i, a)) {
       return; // onChange já avisou todo mundo
     }
@@ -222,7 +218,8 @@ export function createTables({ graceMs = 15_000, ownerMs = 180_000, emptyMs = 60
     where.delete(conn);
     clearTimeout(seat.timer);
     Object.assign(seat, { conn: null, away: true, left: true, timer: null });
-    if (!t.match) freeSeat(t, seat);
+    if (t.match) t.match.setBot(t.seats.indexOf(seat), true);
+    else freeSeat(t, seat);
     if (humans(t).every((s) => s.left)) { removeTable(t); return; }
     checkEmpty(t);
     broadcast(t);

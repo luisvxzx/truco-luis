@@ -102,7 +102,6 @@
         }
         return view;
       },
-      isBot: (seat) => !!G.bots[seat],
       setBot(seat, on) {
         if (!!G.bots[seat] === on) return;
         G.bots[seat] = on;

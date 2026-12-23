@@ -98,9 +98,9 @@ test('jogada fora da vez, repetida ou atrasada não vale', async () => {
   await other.state((v) => v.table.length === 1);
   await wait(50);
   assert.equal(first.view().counts[first.view().me], 2);
-  for (const bad of [null, 'x', { t: 'sub', seat: 0 }, { t: 'sub', seat: 9 }, { t: 'play', i: -4 }, { t: 'hint', r: 'zz' }]) other.act(bad);
+  for (const bad of [null, 'x', { t: 'play', i: -4 }, { t: 'hint', r: 'zz' }]) other.act(bad);
   await wait(50);
-  assert.equal(other.view().bots.some(Boolean), false, 'não troca quem está na mesa');
+  assert.equal(first.view().seq, other.view().seq);
   for (const p of [a, b]) p.send({ op: 'leave' });
 });
 
@@ -108,9 +108,7 @@ test('quem criou a mesa cai e volta para a mesma partida, com as mesmas cartas',
   const [a, b] = await duel('2020');
   const { hand, vira } = a.view();
   a.ws.terminate();
-  await b.state((v) => v.gone?.includes(0));
-  b.act({ t: 'sub', seat: 0 });
-  await b.state((v) => v.bots[0] && !v.gone.length);
+  await b.state((v) => v.gone?.includes(0) && v.bots[0]); // o computador entrou sozinho
   // outra aba do mesmo aparelho: reconhecido pelo cid
   const back = await client('2020', 9, { cid: 'cid1cid', name: 'J1' });
   const v = await back.state();
@@ -119,7 +117,7 @@ test('quem criou a mesa cai e volta para a mesma partida, com as mesmas cartas',
   assert.deepEqual(v.vira, vira);
   assert.ok(v.hand.every((c) => hand.some((h) => T.power(v, h) === T.power(v, c) && h.s === c.s)));
   back.send({ op: 'leave' });
-  await b.state((x) => x.gone.includes(0));
+  await b.state((x) => x.gone.includes(0) && x.bots[0]);
   b.send({ op: 'leave' });
   await wait(30);
   assert.equal(await (await client('2020', 3)).err(), 'none');

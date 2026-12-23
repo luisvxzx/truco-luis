@@ -280,6 +280,7 @@ let drag = null, skipDrop = false;
 let audioCtx = null, muted = store.get('truco.mute') === '1';
 let room = null, net = null, online = true, tableCode = '';
 let lastViewKey = '', pendingAct = null, actTimer = null, lastId = 0;
+let gone = [], notice = '', noticeTimer = null; // quem saiu e está sendo substituído
 
 // --- cartas ---
 function manOf(v) { return { v: v.v, man: v.vira ? (v.vira.r + 1) % 10 : -1 }; }
@@ -340,6 +341,7 @@ function banner(t) { const b = $('banner'); if (t) { b.textContent = t; b.classL
 
 function cleanup() {
   clearInterval(actTimer); actTimer = null;
+  clearTimeout(noticeTimer); gone = []; notice = '';
   if (match) match.pause();
   if (net) net.leave();
   net = null; online = true; match = null; V = null; mode = null; pendingAct = null; lastViewKey = '';
@@ -426,15 +428,28 @@ function onState(m) {
   if (v.lobby) { V = v; renderLobby(v); }
   else {
     if (!V || V.lobby) waitScreen('');
+    noticeGone(v);
     render(v);
   }
   showBanner();
 }
 function showBanner() {
   if (mode !== 'net') return;
-  const gone = V && V.gone ? V.gone.map((i) => V.names[i]) : [];
-  banner(!online ? 'Sua conexão caiu. Tentando voltar…'
-    : gone.length ? `${gone.join(' e ')} saiu, mas pode voltar pelo mesmo código. Pra pôr o computador no lugar, abra o menu.` : '');
+  if (!online) banner('Sua conexão caiu. Tentando voltar…');
+  else banner(notice);
+}
+// Aviso curto quando alguém sai ou volta; depois, só a etiqueta "computador" fica no nome.
+function noticeGone(v) {
+  const now = v.gone || [];
+  const left = now.filter((i) => !gone.includes(i)), back = gone.filter((i) => !now.includes(i));
+  gone = now;
+  const names = (list) => list.map((i) => v.names[i]).join(' e ');
+  const text = left.length ? `${names(left)} saiu. O computador joga no lugar até a volta.`
+    : back.length ? `${names(back)} voltou pra mesa.` : '';
+  if (!text) return;
+  notice = text;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { notice = ''; showBanner(); }, 4500);
 }
 
 function seatsHTML(v, canTap) {
@@ -562,6 +577,7 @@ function render(v) {
   const seatAt = (pos) => { for (let p = 0; p < n; p++) if (posOf(p) === pos) return p; return -1; };
   const partner = n === 4 ? (me + 2) % 4 : -1;
   const pts = (p) => (n === 2 ? ` · ${v.sc[p % 2]} pts` : p === partner ? ' · parceiro' : '');
+  const sub = (p) => (v.gone && v.gone.includes(p) ? 'computador' : '');
   const on = (p) => (v.phase === 'play' && !v.pending && v.turn === p ? ' on' : '');
 
   // placar
@@ -574,7 +590,7 @@ function render(v) {
   // jogador de cima (adversário no 1x1, parceiro nas duplas)
   const tp = seatAt('t');
   $('topWho').className = 'who' + on(tp);
-  $('topWho').innerHTML = `<b>${nm(tp)}</b><span>${pts(tp)}</span>`;
+  $('topWho').innerHTML = `<b>${nm(tp)}</b><span>${pts(tp)}${sub(tp) && ' · ' + sub(tp)}</span>`;
   const topOpen = v.open ? v.open[tp] : tp === partner && v.partner ? v.partner : null;
   $('topCards').className = 'backs' + (topOpen ? ' open' : '');
   $('topCards').innerHTML = topOpen ? topOpen.map((c) => cardHTML(c, 'sm', gm)).join('') : Array.from({ length: v.counts[tp] }, () => cardHTML(null, 'sm')).join('');
@@ -585,7 +601,7 @@ function render(v) {
     if (n !== 4) { el.classList.add('hide'); continue; }
     const p = seatAt(pos), op = v.open ? v.open[p] : null;
     el.classList.remove('hide');
-    el.innerHTML = `<div class="who${on(p)}"><b>${nm(p)}</b></div><div class="minis${op ? ' open' : ''}">${op ? op.map((c) => cardHTML(c, 'xs', gm)).join('') : Array.from({ length: v.counts[p] }, () => cardHTML(null, 'xs')).join('')}</div>`;
+    el.innerHTML = `<div class="who${on(p)}"><b>${nm(p)}</b>${sub(p) && `<small>${sub(p)}</small>`}</div><div class="minis${op ? ' open' : ''}">${op ? op.map((c) => cardHTML(c, 'xs', gm)).join('') : Array.from({ length: v.counts[p] }, () => cardHTML(null, 'xs')).join('')}</div>`;
   }
 
   $('viraBox').innerHTML = v.vira ? cardHTML(v.vira, n === 4 ? 'xs' : 'sm', null) + '<span>vira</span>' : '';
@@ -984,19 +1000,16 @@ $('acts').addEventListener('click', (e) => {
 $('btnMenu').onclick = () => {
   const v = V && V.v ? V.v : variant;
   const n = V && V.n ? V.n : players;
-  const gone = V && V.gone ? V.gone : [];
   const s = $('sheet');
   s.innerHTML = `<div class="in"><h2>Truco ${v}${n === 4 ? ' em duplas' : ''}</h2><ul>${v === 'mineiro'
     ? '<li>Manilhas fixas, da mais forte: 4♣ (zap), 7♥, A♠ (espadilha), 7♦.</li><li>Depois: 3, 2, A, K, J, Q, 7, 6, 5, 4.</li><li>Mão vale 2. Truco 4, seis 6, nove 10, doze 12.</li><li>Mão de dez: quem tem 10 vê as cartas e decide se joga valendo 4 ou corre e dá 2. Sem truco.</li>'
     : '<li>A carta virada define a manilha: a seguinte na ordem 4, 5, 6, 7, Q, J, K, A, 2, 3.</li><li>Entre manilhas: ♣ > ♥ > ♠ > ♦.</li><li>Mão vale 1. Truco 3, seis 6, nove 9, doze 12.</li><li>Mão de onze: quem tem 11 vê as cartas e decide se joga valendo 3 ou corre e dá 1. Sem truco.</li>'}
     ${n === 4 ? '<li>Duplas: seu parceiro fica à sua frente. Qualquer um da dupla pode pedir, aceitar, aumentar ou correr.</li><li>Na mão de onze/dez, a dupla na beira vê as cartas uma da outra.</li><li>Se as maiores cartas da rodada forem de duplas diferentes, a rodada empata.</li>' : ''}
     <li>Correr de um pedido dá ao outro lado o valor que a mão já tinha.</li><li>Empatou a primeira, quem fizer a segunda leva. Empatou depois, leva quem fez a primeira.</li><li>Os dois lados na beira do jogo: mão de ferro, com as cartas cobertas.</li><li>Carta com bolinha roxa é manilha.</li></ul>
-    ${gone.map((i) => `<button class="big sec" data-sub="${i}">Pôr o computador no lugar de ${esc(V.names[i])}</button>`).join('')}
     <button class="big sec" id="sClose">Voltar ao jogo</button><button class="big sec" id="sLeave" style="color:var(--lose)">Sair da mesa</button></div>`;
   s.classList.remove('hide');
   $('sClose').onclick = () => s.classList.add('hide');
   $('sLeave').onclick = leave;
-  s.querySelectorAll('[data-sub]').forEach((b) => b.onclick = () => { sendAct({ t: 'sub', seat: +b.dataset.sub }); s.classList.add('hide'); });
   s.onclick = (e) => { if (e.target === s) s.classList.add('hide'); };
 };
 }

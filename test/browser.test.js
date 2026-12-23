@@ -79,13 +79,11 @@ test('duplas: ninguém recebe cartas alheias, e quem volta retoma a cadeira', as
   const [ana] = guests;
   await ana.goto('about:blank');
   await host.waitForFunction(() => document.getElementById('banner').textContent.includes('Ana'));
-  await host.click('#btnMenu');
-  await host.click('[data-sub]');
-  await guests[1].waitForTimeout(300);
   assert.equal(guests[1].views.at(-1).bots.filter(Boolean).length, 1);
   await ana.goto(`${url}/?mesa=${code}`);
   await ana.waitForSelector('#hand .card');
   assert.ok(ana.views.at(-1).bots.every((b) => !b), 'o computador devolveu a cadeira');
+  await host.waitForFunction(() => document.getElementById('banner').textContent.includes('Ana voltou'));
   assert.deepEqual([host, ...guests].flatMap((p) => p.errors), []);
 });
 
