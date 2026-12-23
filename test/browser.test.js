@@ -185,3 +185,49 @@ test('no fim da mão as cartas que sobraram só aparecem no treino', async () =>
     assert.equal(await p.locator('#topCards .card.back').count(), 3);
   }
 });
+
+test('cada momento da mesa toca o seu som, e o mudo cala tudo', async () => {
+  const p = await player('Dona');
+  await p.evaluate(() => {
+    window.played = [];
+    let making = '';
+    for (const [k, make] of Object.entries(window.TrucoSounds)) {
+      window.TrucoSounds[k] = (sr, arg) => { making = k === 'card' ? k : k + arg; return make(sr, arg); };
+    }
+    const { createBuffer } = BaseAudioContext.prototype, { start } = AudioBufferSourceNode.prototype;
+    BaseAudioContext.prototype.createBuffer = function (...a) {
+      const b = createBuffer.apply(this, a);
+      b.sound = making; making = '';
+      return b;
+    };
+    AudioBufferSourceNode.prototype.start = function (...a) {
+      if (this.buffer.sound) window.played.push(this.buffer.sound);
+      return start.apply(this, a);
+    };
+    const T = window.Truco, { newGame } = T;
+    T.newGame = (...a) => { const G = newGame(...a); G.turn = 0; return G; };
+    // O adversário aceita o truco, pede seis e depois corre do nove.
+    T.bot = (G, seat) => {
+      if (!G.pending) return G.level === 1 ? { t: 'truco' } : { t: 'play', i: 0 };
+      return { t: 'resp', r: G.pending.to === 1 ? 'ok' : 'run' };
+    };
+  });
+  await p.click('#btnBot');
+  await p.click('[data-a=truco]:not([disabled])');
+  await p.waitForFunction(() => window.played.includes('accept0'));
+  await p.locator('#hand .card:not([disabled])').first().click();
+  await p.click('[data-a=play]:not([disabled])');
+  await p.waitForFunction(() => window.played.includes('call1'));
+  await p.click('[data-a=up]');
+  await p.waitForFunction(() => window.played.includes('fold0'));
+  const played = await p.evaluate(() => window.played);
+  assert.ok(played.includes('card'));
+  assert.deepEqual(played.filter((k) => k !== 'card'), ['call0', 'accept0', 'call1', 'call2', 'fold0']);
+
+  await p.click('#btnMute');
+  await p.evaluate(() => { window.played = []; });
+  await p.click('[data-a=truco]:not([disabled])');
+  await p.waitForFunction(() => document.getElementById('flash').textContent.includes('Aceito'));
+  assert.deepEqual(await p.evaluate(() => window.played), []);
+  assert.deepEqual(p.errors, []);
+});

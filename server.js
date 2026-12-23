@@ -13,6 +13,7 @@ const FILES = new Map([
   ['/engine.js', { file: 'engine.js', type: 'text/javascript; charset=utf-8' }],
   ['/match.js', { file: 'match.js', type: 'text/javascript; charset=utf-8' }],
   ['/room.js', { file: 'room.js', type: 'text/javascript; charset=utf-8' }],
+  ['/sounds.js', { file: 'sounds.js', type: 'text/javascript; charset=utf-8' }],
 ]);
 
 export function start(options = {}) {
