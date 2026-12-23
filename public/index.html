@@ -278,6 +278,7 @@ button.card.drag{position:fixed;margin:0;z-index:45;pointer-events:none;touch-ac
 <script src="engine.js"></script>
 <script src="match.js"></script>
 <script src="room.js"></script>
+<script src="sounds.js"></script>
 <script>
 {
 const T = window.Truco;
@@ -304,7 +305,7 @@ let match = null;         // partida do treino; na mesa online ela fica no servi
 let V = null;             // visão na tela
 let sel = -1, handKey = '', lastFx = 0, fxInit = false, lastTblKey = '', lastTblCount = 0, tblReady = false, fxToken = 0, fxTimer = null;
 let drag = null, skipDrop = false;
-let audioCtx = null, muted = store.get('truco.mute') === '1';
+let audioCtx = null, audioOut = null, muted = store.get('truco.mute') === '1';
 let room = null, net = null, online = true, tableCode = '';
 let lastViewKey = '', pendingAct = null, actTimer = null, lastId = 0;
 let clockEnd = 0, clockTimer = null, lastLate = -1; // tempo da jogada nas mesas online
@@ -659,7 +660,7 @@ function render(v) {
   const tk = v.table.map((t) => t.p + ':' + (t.c.h ? 'x' : t.c.r * 4 + t.c.s)).join(',') + '|' + v.rounds.length;
   const prevKey = lastTblKey; lastTblKey = tk;
   const arriving = v.table.length;
-  if (tblReady && arriving > lastTblCount) playCardSound();
+  if (tblReady && arriving > lastTblCount) playCardSound(v.table[arriving - 1].c, gm);
   lastTblCount = arriving;
   tblReady = true;
   $('cross').className = 'cross' + (n === 2 ? ' two' : '');
@@ -745,7 +746,10 @@ function render(v) {
     const fl = $('flash'); fl.innerHTML = ''; void fl.offsetWidth;
     const token = ++fxToken;
     fl.innerHTML = `<span class="${v.fx.kind}">${by}${esc(v.fx.text)}</span>`;
-    if ((v.fx.kind || 'call') === 'call') playFx('call');
+    const kind = v.fx.kind || 'call';
+    if (kind === 'call') playFx('call', v.pending ? v.pending.to - 1 : 0);
+    else if (kind === 'ok') playFx('accept');
+    else if (kind === 'run') playFx('fold');
     clearTimeout(fxTimer);
     fxTimer = setTimeout(() => { if (token === fxToken) fl.innerHTML = ''; }, 1500);
     try { if (navigator.vibrate && v.fx.by >= 0 && v.fx.by % 2 !== myT) navigator.vibrate(60); } catch {}
@@ -824,17 +828,22 @@ function showSay(seat, k) {
   setTimeout(() => el.remove(), 2800);
 }
 
-// --- som da carta na mesa (Web Audio: o servidor não entrega arquivos novos) ---
+// --- sons da mesa (cartas em sons/, o resto calculado em sounds.js) ---
 function audioContext() {
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return null;
-  if (!audioCtx) audioCtx = new AC();
+  if (!audioCtx) {
+    audioCtx = new AC();
+    audioOut = audioCtx.createGain();
+    audioOut.gain.value = muted ? 0 : 1;
+    audioOut.connect(audioCtx.destination);
+  }
   return audioCtx;
 }
 function unlockAudio() {
   const ctx = audioContext();
   if (!ctx) return;
-  if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+  if (ctx.state !== 'running') ctx.resume().catch(() => {});
   if (ctx.__unlocked) return;
   try {
     const buf = ctx.createBuffer(1, 1, ctx.sampleRate || 22050);
@@ -843,60 +852,61 @@ function unlockAudio() {
     src.connect(ctx.destination);
     src.start(0);
     ctx.__unlocked = true;
+    prepareSounds(ctx);
   } catch {}
 }
-function playFx(which) {
+const SOUND_RATE = 32000;
+const CARD_SPEEDS = [1, 1.05, 0.96, 1.02]; // cada jogada sai um pouco diferente
+const soundCache = new Map();
+let cardTake = 0;
+function soundBuffer(ctx, which, arg) {
+  const key = which + arg;
+  if (!soundCache.has(key)) {
+    const samples = TrucoSounds[which](SOUND_RATE, arg);
+    const buf = ctx.createBuffer(1, samples.length, SOUND_RATE);
+    buf.getChannelData(0).set(samples);
+    soundCache.set(key, buf);
+  }
+  return soundCache.get(key);
+}
+// Deixa tudo pronto aos poucos, para o primeiro truco não travar a tela.
+function prepareSounds(ctx) {
+  for (const name of ['carta', 'manilha']) {
+    fetch(`sons/${name}.mp3`)
+      .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(name))))
+      .then((data) => ctx.decodeAudioData(data, (buf) => soundCache.set(name, buf), () => {}))
+      .catch(() => {});
+  }
+  const todo = [['call', 0], ['accept', 0], ['fold', 0], ['call', 1], ['call', 2], ['call', 3]];
+  const next = () => {
+    const job = todo.shift();
+    if (!job) return;
+    soundBuffer(ctx, ...job);
+    setTimeout(next, 60);
+  };
+  setTimeout(next, 200);
+}
+function playFx(which, arg = 0, speed = 1) {
   if (muted) return;
   const ctx = audioContext();
   if (!ctx) return;
-  const go = () => { if (!muted && ctx.state === 'running') (which === 'call' ? playCallSoundNow : playCardSoundNow)(ctx); };
-  if (ctx.state === 'suspended') { ctx.resume().then(go).catch(() => {}); return; }
+  const go = () => {
+    if (muted || ctx.state !== 'running') return;
+    const buf = which in TrucoSounds ? soundBuffer(ctx, which, arg) : soundCache.get(which);
+    if (!buf) return;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = speed;
+    src.connect(audioOut);
+    src.start();
+  };
+  if (ctx.state !== 'running') { ctx.resume().then(go).catch(() => {}); return; }
   go();
 }
-function playCardSound() { playFx('card'); }
-function playCallSoundNow(ctx) {
-  const t = ctx.currentTime;
-  [523, 784].forEach((freq, i) => {
-    const osc = ctx.createOscillator();
-    osc.type = 'triangle';
-    osc.frequency.value = freq;
-    const g = ctx.createGain();
-    const start = t + i * 0.075;
-    g.gain.setValueAtTime(0.001, start);
-    g.gain.exponentialRampToValueAtTime(0.09, start + 0.012);
-    g.gain.exponentialRampToValueAtTime(0.001, start + 0.16);
-    osc.connect(g); g.connect(ctx.destination);
-    osc.start(start); osc.stop(start + 0.17);
-  });
-}
-function playCardSoundNow(ctx) {
-  const t = ctx.currentTime;
-  const dur = 0.07;
-  const n = Math.max(1, Math.floor(ctx.sampleRate * dur));
-  const buffer = ctx.createBuffer(1, n, ctx.sampleRate);
-  const data = buffer.getChannelData(0);
-  for (let i = 0; i < n; i++) data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 2.4);
-  const noise = ctx.createBufferSource();
-  noise.buffer = buffer;
-  const bp = ctx.createBiquadFilter();
-  bp.type = 'bandpass';
-  bp.frequency.setValueAtTime(1700, t);
-  bp.frequency.exponentialRampToValueAtTime(850, t + dur);
-  bp.Q.value = 0.65;
-  const ng = ctx.createGain();
-  ng.gain.setValueAtTime(0.15, t);
-  ng.gain.exponentialRampToValueAtTime(0.001, t + dur);
-  noise.connect(bp); bp.connect(ng); ng.connect(ctx.destination);
-  noise.start(t); noise.stop(t + dur + 0.02);
-  const osc = ctx.createOscillator();
-  osc.type = 'sine';
-  osc.frequency.setValueAtTime(150, t);
-  osc.frequency.exponentialRampToValueAtTime(52, t + 0.09);
-  const og = ctx.createGain();
-  og.gain.setValueAtTime(0.1, t);
-  og.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
-  osc.connect(og); og.connect(ctx.destination);
-  osc.start(t); osc.stop(t + 0.11);
+// Carta coberta soa como carta comum, para o som não entregar uma manilha.
+function playCardSound(c, gm) {
+  cardTake = (cardTake + 1) % CARD_SPEEDS.length;
+  playFx(!c.h && T.power(gm, c) >= 10 ? 'manilha' : 'carta', 0, CARD_SPEEDS[cardTake]);
 }
 function applyMute() {
   const b = $('btnMute');
@@ -907,6 +917,7 @@ applyMute();
 $('btnMute').onclick = () => {
   unlockAudio();
   muted = !muted;
+  if (audioOut) audioOut.gain.value = muted ? 0 : 1;
   store.set('truco.mute', muted ? '1' : '0');
   applyMute();
 };
