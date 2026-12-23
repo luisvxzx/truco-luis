@@ -83,8 +83,15 @@ test('partidas inteiras pelo servidor, sem nenhuma visão com carta alheia', asy
       assert.equal(v.hand.length, v.counts[v.me]);
       if (v.partner) assert.ok(v.phase === 'onze' && v.onzeTeam === v.me % 2);
     }
-    ps[1].act({ t: 'again' }); // qualquer um pode começar outra
-    await ps[0].state((v) => v.phase !== 'over' && v.sc[0] + v.sc[1] === 0 && v.seq > 5);
+    // a revanche só começa quando todos aceitam; pedidos ao mesmo tempo valem todos
+    const { winner, sc } = ps[0].view();
+    assert.equal(ps[0].view().wins[winner], 1);
+    ps[1].act({ t: 'again' });
+    const asked = await ps[0].state((v) => v.again?.length === 1);
+    assert.equal(asked.phase, 'over');
+    assert.deepEqual([asked.again, asked.sc], [[1], sc]);
+    for (const p of ps) if (p !== ps[1]) p.act({ t: 'again' }, asked.seq);
+    await ps[0].state((v) => !v.lobby && v.phase !== 'over' && v.sc[0] + v.sc[1] === 0 && v.seq > 5 && v.wins[winner] === 1 && !v.again.length);
     for (const p of ps) p.send({ op: 'leave' });
   }
 });
@@ -207,5 +214,37 @@ test('tempo esgotado: o computador joga só aquela vez, sem pedir truco', async 
   assert.deepEqual(v2.clock.seats, [slow]);
   const v3 = await b.state((v) => v.late && v.seq === v2.seq + 1);
   assert.ok(v3.level === 1 || v3.result.reason === 'correu', 'aceita ou corre, nunca aumenta');
+});
+
+test('revanche: quem sai não segura os outros, e o placar da noite continua', async () => {
+  const [a, b] = await duel('2060');
+  for (const p of [a, b]) p.ws.on('message', () => {
+    const v = p.view();
+    const act = v && !v.lobby && v.seq !== p.played && simple(v);
+    if (act) { p.played = v.seq; p.act(act); }
+  });
+  for (const p of [a, b]) { const act = simple(p.view()); if (act) p.act(act); }
+  await a.state((v) => v.phase === 'over');
+  a.act({ t: 'again' });
+  await b.state((v) => v.again?.includes(0));
+  await wait(30);
+  assert.equal(a.view().phase, 'over');
+  b.send({ op: 'leave' });
+  const v = await a.state((x) => x.gone?.includes(1) && x.phase !== 'over' && x.wins[0] + x.wins[1] === 1);
+  assert.deepEqual(v.again, []);
+  a.send({ op: 'leave' });
+});
+
+test('provocação chega a todos, só com frase da lista e sem repetir em seguida', async () => {
+  const [a, b] = await duel('2070');
+  const said = (p) => p.log.filter((m) => m.op === 'say');
+  const { seq } = a.view();
+  for (const k of [99, -1, '0', 'constructor', null, 1.5]) a.send({ op: 'act', a: { t: 'say', k } });
+  a.send({ op: 'act', a: { t: 'say', k: 3 } });
+  a.send({ op: 'act', a: { t: 'say', k: 4 } });
+  await b.until((m) => m.op === 'say');
+  await wait(30);
+  for (const p of [a, b]) assert.deepEqual(said(p), [{ op: 'say', seat: 0, k: 3 }]);
+  assert.equal(b.view().seq, seq, 'provocar não mexe na partida');
   for (const p of [a, b]) p.send({ op: 'leave' });
 });
