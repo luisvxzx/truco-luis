@@ -86,6 +86,7 @@ export function createTables({ graceMs = 10_000, ownerMs = 180_000, emptyMs = 60
       rnd,
       speed,
       onChange: () => broadcast(t),
+      onSay: (seat, k) => { for (const s of humans(t)) s.conn?.send({ op: 'say', seat, k }); },
     });
     t.match.resume();
   }
@@ -203,7 +204,7 @@ export function createTables({ graceMs = 10_000, ownerMs = 180_000, emptyMs = 60
     if (!a || typeof a !== 'object') return;
     t.lastActive = Date.now();
     const i = t.seats.indexOf(seat);
-    if (a.t === 'ask' || a.t === 'hint') { t.match?.act(i, a); return; }
+    if (a.t === 'ask' || a.t === 'hint' || a.t === 'say') { t.match?.act(i, a); return; }
     if (a.t === 'deck') { // trocar de baralho não é jogada
       const deck = cleanDeck(a.d);
       if (deck !== seat.deck) { seat.deck = deck; broadcast(t); }
