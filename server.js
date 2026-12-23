@@ -18,6 +18,7 @@ const FILES = new Map([
 export function start(options = {}) {
   const port = options.port ?? 0;
   const host = options.host ?? '0.0.0.0';
+  const beatMs = options.beatMs ?? 4000;
   const tables = createTables(options.tables);
   const cache = new Map();
 
@@ -64,13 +65,14 @@ export function start(options = {}) {
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4 * 1024 });
 
   wss.on('connection', (ws) => {
-    ws.isAlive = true;
-    ws.on('pong', () => { ws.isAlive = true; });
+    ws.missed = 0;
+    ws.on('pong', () => { ws.missed = 0; });
     ws.on('error', () => { /* o 'close' vem em seguida */ });
     const conn = {
       send(obj) { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(obj)); },
       close(code, reason) { ws.close(code, reason); },
     };
+    ws.conn = conn;
     const recent = [];
 
     ws.on('message', (raw) => {
@@ -94,16 +96,21 @@ export function start(options = {}) {
     ws.on('close', () => tables.drop(conn));
   });
 
+  // A borda do Render pode segurar a conexão por dezenas de segundos depois que o aparelho sumiu.
+  // Por isso o servidor não espera o 'close': confere a despedida e o silêncio de cada um.
   const pingTimer = setInterval(() => {
-    for (const client of wss.clients) {
-      if (!client.isAlive) {
-        client.terminate();
-        continue;
+    for (const ws of wss.clients) {
+      if (ws.readyState !== ws.OPEN) {
+        tables.drop(ws.conn);
+      } else if (ws.missed >= 3) {
+        tables.drop(ws.conn, true);
+        ws.terminate();
+      } else {
+        ws.missed += 1;
+        ws.ping();
       }
-      client.isAlive = false;
-      try { client.ping(); } catch { /* ignore */ }
     }
-  }, 25_000);
+  }, beatMs);
 
   function close() {
     clearInterval(pingTimer);

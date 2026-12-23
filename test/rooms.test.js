@@ -6,7 +6,7 @@ import { start } from '../server.js';
 const T = globalThis.Truco;
 let app;
 before(async () => {
-  app = await start({ host: '127.0.0.1', tables: { graceMs: 60, ownerMs: 200, emptyMs: 400, speed: 0.002 } });
+  app = await start({ host: '127.0.0.1', beatMs: 100, tables: { graceMs: 60, ownerMs: 200, emptyMs: 400, speed: 0.002 } });
 });
 after(() => app.close());
 
@@ -121,6 +121,15 @@ test('quem criou a mesa cai e volta para a mesma partida, com as mesmas cartas',
   b.send({ op: 'leave' });
   await wait(30);
   assert.equal(await (await client('2020', 3)).err(), 'none');
+});
+
+test('aparelho que some sem se despedir é substituído pelo computador', async () => {
+  const [a, b] = await duel('2025');
+  a.ws._socket.pause(); // a conexão continua aberta, mas ninguém responde
+  await b.state((v) => v.gone.includes(0) && v.bots[0]);
+  assert.ok(!b.view().gone.includes(1), 'quem responde fica');
+  b.send({ op: 'leave' });
+  a.ws.terminate();
 });
 
 test('todos caem: a mesa espera um tempo e depois some', async () => {
