@@ -20,9 +20,9 @@
   const fail = (code) => Object.assign(new Error(code), { code });
 
   /* hello(): dados enviados a cada entrada ou volta (nome, cid, create…).
-     onState(msg): nova visão da partida. onLink(ok): caiu ou voltou.
+     onState(msg): nova visão da partida. onSay(msg): alguém provocou. onLink(ok): caiu ou voltou.
      onEnd(code): o servidor encerrou de vez; não há o que reconectar. */
-  function join(code, { hello, onState, onLink, onEnd }) {
+  function join(code, { hello, onState, onSay, onLink, onEnd }) {
     return new Promise((resolve, reject) => {
       let ws = null, opened = false, closed = false, attempt = 0;
       let retryTimer = null, pingAt = 0;
@@ -55,6 +55,7 @@
         pingAt = 0;
         if (msg.op === 'ping') send({ op: 'pong' });
         else if (msg.op === 'st') onState(msg);
+        else if (msg.op === 'say') onSay(msg);
         else if (msg.op === 'err') end(msg.code);
         else if (msg.op === 'hello') {
           attempt = 0;

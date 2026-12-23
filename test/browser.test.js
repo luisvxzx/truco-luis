@@ -185,3 +185,47 @@ test('no fim da mão as cartas que sobraram só aparecem no treino', async () =>
     assert.equal(await p.locator('#topCards .card.back').count(), 3);
   }
 });
+
+test('provocar durante a partida e jogar a revanche', async () => {
+  const host = await player('Dona');
+  const ana = await player('Ana', `/?mesa=${await open(host, false)}`);
+  await ana.waitForSelector('#hand .card');
+  await host.waitForSelector('#hand .card');
+  await host.click('#btnSay');
+  await host.click('#says button:first-child');
+  assert.equal(await ana.textContent('.bubble.t'), 'Tá com medo?');
+  assert.equal(await host.textContent('.bubble.b'), 'Tá com medo?');
+  assert.ok(await host.isHidden('#says') && await host.isDisabled('#btnSay'));
+
+  // pedidos até o doze: quem leva a mão leva a partida
+  const [first, second] = host.views.at(-1).turn === 0 ? [host, ana] : [ana, host];
+  await first.click('[data-a=truco]:not(:disabled)');
+  await second.click('[data-a=up]:not(:disabled)');
+  await first.click('[data-a=up]:not(:disabled)');
+  await second.click('[data-a=up]:not(:disabled)');
+  await first.click('[data-a=ok]:not(:disabled)');
+  const over = (p) => p.locator('#wAgain').isVisible();
+  while (!(await over(host) && await over(ana))) {
+    for (const p of [host, ana]) {
+      const v = p.views.at(-1);
+      if (v.phase === 'play' && v.turn === v.me && !(await over(p))) {
+        await p.locator('#hand .card:not(:disabled)').first().click({ timeout: 500 }).catch(() => {});
+        await p.click('[data-a=play]:not(:disabled)', { timeout: 500 }).catch(() => {});
+      }
+    }
+    await host.waitForTimeout(100);
+  }
+  await host.click('#wAgain');
+  await ana.waitForFunction(() => document.getElementById('wait').textContent.includes('Dona quer revanche!'));
+  assert.ok(await host.isDisabled('#wAgain'));
+  await ana.click('#wSay');
+  await ana.click('#says button:nth-child(8)');
+  await host.waitForSelector('.bubble.theirs');
+  await ana.click('#wAgain');
+  for (const p of [host, ana]) {
+    await p.waitForSelector('#wait', { state: 'hidden' });
+    assert.match(await p.textContent('#scoreSub'), /noite (1 × 0|0 × 1)/);
+    assert.equal(await p.textContent('#scoreTxt'), '0 × 0');
+  }
+  assert.deepEqual([...host.errors, ...ana.errors], []);
+});
