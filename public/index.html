@@ -7,6 +7,7 @@
 <meta name="description" content="Jogo de truco para celular, 1 contra 1 ou em duplas com 4 jogadores, com regras paulista (vira e manilha variável) e mineiro (manilhas fixas). Os jogadores entram na mesma mesa com um código de quatro dígitos e jogam em tempo real; o computador pode completar cadeiras vazias ou servir de treino. Visual escuro e minimalista, com cartas de vidro fosco e botões redondos de Truco, Aceitar e Correr.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Bowlby+One&family=Chango&family=Yeseva+One&text=A234567QJK&display=swap" rel="stylesheet">
 <style>
 :root{color-scheme:dark;--bg:#000;--ink:#f5f5f7;--mut:#8e8e93;--dim:#5a5a5f;--glass:rgba(255,255,255,.075);--line:rgba(255,255,255,.13);--panel:#1c1c1e;--acc:#8f7cff;--acc2:#b3a6ff;--win:#7ee0a1;--lose:#ff6b6b}
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
@@ -43,6 +44,10 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
 .row .big{width:auto;padding:0 22px}
 .code-inp{letter-spacing:.3em;text-align:center;font-size:20px}
 .note{font-size:13px;color:var(--mut);text-align:center;margin:4px 0 0}
+.decks{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}
+.decks button{display:grid;justify-items:center;gap:7px;padding:8px 0;border-radius:14px;font-size:12px;font-weight:500;color:var(--mut)}
+.decks .card{width:50px;height:70px;border-radius:11px}
+.decks button[aria-pressed=true]{background:var(--glass);color:var(--ink);box-shadow:inset 0 0 0 2px #fff}
 .sep{display:flex;align-items:center;gap:12px;color:var(--dim);font-size:13px}
 .sep::before,.sep::after{content:"";flex:1;height:1px;background:var(--line)}
 </style>
@@ -56,6 +61,10 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
     <div>
       <p class="lbl">Seu nome</p>
       <input class="inp" id="nick" maxlength="14" placeholder="Como te chamam na mesa" autocomplete="nickname">
+    </div>
+    <div>
+      <p class="lbl">Seu baralho</p>
+      <div class="decks" id="decks" role="group" aria-label="Seu baralho"></div>
     </div>
     <div>
       <p class="lbl">Regra</p>
@@ -251,6 +260,7 @@ button.card.drag{position:fixed;margin:0;z-index:45;pointer-events:none;touch-ac
 <script src="engine.js"></script>
 <script src="match.js"></script>
 <script src="room.js"></script>
+<script src="decks.js"></script>
 <script>
 {
 const T = window.Truco;
@@ -278,20 +288,40 @@ let V = null;             // visão na tela
 let sel = -1, handKey = '', lastFx = 0, fxInit = false, lastTblKey = '', lastTblCount = 0, tblReady = false, fxToken = 0, fxTimer = null;
 let drag = null, skipDrop = false;
 let audioCtx = null, muted = store.get('truco.mute') === '1';
+let deck = window.TrucoDecks.valid(store.get('truco.deck') || '');
 let room = null, net = null, online = true, tableCode = '';
 let lastViewKey = '', pendingAct = null, actTimer = null, lastId = 0;
 let gone = [], notice = '', noticeTimer = null; // quem saiu e está sendo substituído
 
 // --- cartas ---
 function manOf(v) { return { v: v.v, man: v.vira ? (v.vira.r + 1) % 10 : -1 }; }
-function cardHTML(c, cls, gm) {
+// d: baralho de quem é a carta; vazio é o clássico.
+function cardHTML(c, cls, gm, d) {
+  if (d) cls = `${cls || ''} d-${d}`;
   if (!c || c.h) return `<div class="card back ${cls || ''}"></div>`;
   const man = gm && T.power(gm, c) >= 10;
-  return `<div class="card ${cls || ''} ${man ? 'man' : ''}"><span class="rk">${T.RANKS[c.r]}</span><span class="st">${T.SUITS[c.s]}</span></div>`;
+  return `<div class="card ${cls || ''} ${man ? 'man' : ''}"><span class="rk">${T.RANKS[c.r]}</span><span class="st">${d ? window.TrucoDecks.suit(c.s) : T.SUITS[c.s]}</span></div>`;
 }
 
-$('fan').innerHTML = [{ r: 9, s: 3 }, { r: 7, s: 1 }, { r: 0, s: 3 }].map((c, i) =>
-  cardHTML(c, '', null).replace('class="card', `style="transform:rotate(${(i - 1) * 12}deg) translateX(${(i - 1) * 56}px) translateY(${Math.abs(i - 1) * 12}px)" class="card`)).join('');
+function drawFan() {
+  $('fan').innerHTML = [{ r: 9, s: 3 }, { r: 7, s: 1 }, { r: 0, s: 3 }].map((c, i) =>
+    cardHTML(c, '', null, deck).replace('class="card', `style="transform:rotate(${(i - 1) * 12}deg) translateX(${(i - 1) * 56}px) translateY(${Math.abs(i - 1) * 12}px)" class="card`)).join('');
+}
+
+// --- escolha do baralho (tela inicial e menu da partida) ---
+const deckOf = (v, p) => window.TrucoDecks.valid(v.decks ? v.decks[p] : p === v.me ? deck : '');
+function drawDecks(el) {
+  el.innerHTML = window.TrucoDecks.LIST.map((d) => `<button type="button" data-d="${d.id}" aria-pressed="${d.id === deck}">${cardHTML(null, '', null, d.id)}${d.name}</button>`).join('');
+  el.onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    deck = b.dataset.d; store.set('truco.deck', deck);
+    el.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', x === b));
+    if (match) render(match.view(0));
+    else if (net) net.send({ op: 'act', a: { t: 'deck', d: deck } });
+    drawFan();
+  };
+}
+drawFan(); drawDecks($('decks'));
 
 function setVariant(v) {
   variant = v; store.set('truco.v', v);
@@ -335,7 +365,7 @@ function showGame() {
   $('lobby').classList.add('hide');
   $('game').classList.remove('hide');
 }
-function showLobby() { $('game').classList.add('hide'); $('lobby').classList.remove('hide'); }
+function showLobby() { drawDecks($('decks')); $('game').classList.add('hide'); $('lobby').classList.remove('hide'); }
 function waitScreen(html) { const w = $('wait'); if (html) { w.innerHTML = html; w.classList.remove('hide'); } else { w.innerHTML = ''; w.classList.add('hide'); } }
 function banner(t) { const b = $('banner'); if (t) { b.textContent = t; b.classList.remove('hide'); } else b.classList.add('hide'); }
 
@@ -375,7 +405,7 @@ function connect(code, create) {
   const name = nick(), n = players, v = variant;
   return room.join(code, {
     // Enquanto a mesa é só uma sala de espera, quem criou pode reabri-la se ela sumir do servidor.
-    hello: () => ({ name, cid, ...(create && (!V || V.lobby) ? { create, reopen: !!V, n, v } : {}) }),
+    hello: () => ({ name, cid, deck, ...(create && (!V || V.lobby) ? { create, reopen: !!V, n, v } : {}) }),
     onState,
     onLink: (ok) => { online = ok; showBanner(); if (ok) pushAct(); },
     onEnd: (why) => {
@@ -593,7 +623,7 @@ function render(v) {
   $('topWho').innerHTML = `<b>${nm(tp)}</b><span>${pts(tp)}${sub(tp) && ' · ' + sub(tp)}</span>`;
   const topOpen = v.open ? v.open[tp] : tp === partner && v.partner ? v.partner : null;
   $('topCards').className = 'backs' + (topOpen ? ' open' : '');
-  $('topCards').innerHTML = topOpen ? topOpen.map((c) => cardHTML(c, 'sm', gm)).join('') : Array.from({ length: v.counts[tp] }, () => cardHTML(null, 'sm')).join('');
+  $('topCards').innerHTML = topOpen ? topOpen.map((c) => cardHTML(c, 'sm', gm, deckOf(v, tp))).join('') : Array.from({ length: v.counts[tp] }, () => cardHTML(null, 'sm', null, deckOf(v, tp))).join('');
 
   // laterais (duplas)
   for (const [pos, id] of [['l', 'sideL'], ['r', 'sideR']]) {
@@ -601,7 +631,7 @@ function render(v) {
     if (n !== 4) { el.classList.add('hide'); continue; }
     const p = seatAt(pos), op = v.open ? v.open[p] : null;
     el.classList.remove('hide');
-    el.innerHTML = `<div class="who${on(p)}"><b>${nm(p)}</b>${sub(p) && `<small>${sub(p)}</small>`}</div><div class="minis${op ? ' open' : ''}">${op ? op.map((c) => cardHTML(c, 'xs', gm)).join('') : Array.from({ length: v.counts[p] }, () => cardHTML(null, 'xs')).join('')}</div>`;
+    el.innerHTML = `<div class="who${on(p)}"><b>${nm(p)}</b>${sub(p) && `<small>${sub(p)}</small>`}</div><div class="minis${op ? ' open' : ''}">${op ? op.map((c) => cardHTML(c, 'xs', gm, deckOf(v, p))).join('') : Array.from({ length: v.counts[p] }, () => cardHTML(null, 'xs', null, deckOf(v, p))).join('')}</div>`;
   }
 
   $('viraBox').innerHTML = v.vira ? cardHTML(v.vira, n === 4 ? 'xs' : 'sm', null) + '<span>vira</span>' : '';
@@ -622,7 +652,7 @@ function render(v) {
       cls += v.roundW === -1 ? (top ? '' : ' lost') : top && t.p % 2 === v.roundW ? ' won' : ' lost';
     }
     if (tk !== prevKey && i === v.table.length - 1 && !skipDrop && !hadParked) cls += ' drop';
-    return `<div class="pos ${posOf(t.p)}">${cardHTML(t.c, cls, gm)}</div>`;
+    return `<div class="pos ${posOf(t.p)}">${cardHTML(t.c, cls, gm, deckOf(v, t.p))}</div>`;
   }).join('');
 
   // rodadas
@@ -635,7 +665,7 @@ function render(v) {
   $('mine').innerHTML = `<b>${esc(v.names[me])}</b><span>${n === 2 ? ` · ${v.sc[myT]} pts` : ''}</span>`;
   $('hand').className = 'hand' + (v.hand.length === 2 ? ' two' : '');
   $('hand').innerHTML = v.hand.map((c, i) => {
-    const h = cardHTML(c.h ? null : c, i === sel ? 'sel' : '', gm);
+    const h = cardHTML(c.h ? null : c, i === sel ? 'sel' : '', gm, deckOf(v, me));
     return h.replace('<div class="card', `<button data-i="${i}" ${myTurn ? '' : 'disabled'} aria-label="${c.h ? 'Carta coberta' : T.RANKS[c.r] + ' de ' + T.SUIT_NAMES[c.s]}" class="card`).replace(/<\/div>$/, '</button>');
   }).join('');
 
@@ -1001,13 +1031,14 @@ $('btnMenu').onclick = () => {
   const v = V && V.v ? V.v : variant;
   const n = V && V.n ? V.n : players;
   const s = $('sheet');
-  s.innerHTML = `<div class="in"><h2>Truco ${v}${n === 4 ? ' em duplas' : ''}</h2><ul>${v === 'mineiro'
+  s.innerHTML = `<div class="in"><h2>Truco ${v}${n === 4 ? ' em duplas' : ''}</h2><p class="lbl">Seu baralho</p><div class="decks" id="sDecks" role="group" aria-label="Seu baralho" style="margin-bottom:14px"></div><ul>${v === 'mineiro'
     ? '<li>Manilhas fixas, da mais forte: 4♣ (zap), 7♥, A♠ (espadilha), 7♦.</li><li>Depois: 3, 2, A, K, J, Q, 7, 6, 5, 4.</li><li>Mão vale 2. Truco 4, seis 6, nove 10, doze 12.</li><li>Mão de dez: quem tem 10 vê as cartas e decide se joga valendo 4 ou corre e dá 2. Sem truco.</li>'
     : '<li>A carta virada define a manilha: a seguinte na ordem 4, 5, 6, 7, Q, J, K, A, 2, 3.</li><li>Entre manilhas: ♣ > ♥ > ♠ > ♦.</li><li>Mão vale 1. Truco 3, seis 6, nove 9, doze 12.</li><li>Mão de onze: quem tem 11 vê as cartas e decide se joga valendo 3 ou corre e dá 1. Sem truco.</li>'}
     ${n === 4 ? '<li>Duplas: seu parceiro fica à sua frente. Qualquer um da dupla pode pedir, aceitar, aumentar ou correr.</li><li>Na mão de onze/dez, a dupla na beira vê as cartas uma da outra.</li><li>Se as maiores cartas da rodada forem de duplas diferentes, a rodada empata.</li>' : ''}
-    <li>Correr de um pedido dá ao outro lado o valor que a mão já tinha.</li><li>Empatou a primeira, quem fizer a segunda leva. Empatou depois, leva quem fez a primeira.</li><li>Os dois lados na beira do jogo: mão de ferro, com as cartas cobertas.</li><li>Carta com bolinha roxa é manilha.</li></ul>
+    <li>Correr de um pedido dá ao outro lado o valor que a mão já tinha.</li><li>Empatou a primeira, quem fizer a segunda leva. Empatou depois, leva quem fez a primeira.</li><li>Os dois lados na beira do jogo: mão de ferro, com as cartas cobertas.</li><li>Carta com brilho e uma marca no canto é manilha.</li></ul>
     <button class="big sec" id="sClose">Voltar ao jogo</button><button class="big sec" id="sLeave" style="color:var(--lose)">Sair da mesa</button></div>`;
   s.classList.remove('hide');
+  drawDecks($('sDecks'));
   $('sClose').onclick = () => s.classList.add('hide');
   $('sLeave').onclick = leave;
   s.onclick = (e) => { if (e.target === s) s.classList.add('hide'); };

@@ -185,3 +185,28 @@ test('no fim da mão as cartas que sobraram só aparecem no treino', async () =>
     assert.equal(await p.locator('#topCards .card.back').count(), 3);
   }
 });
+
+test('baralho escolhido: aparece para os outros, pode ser trocado na partida e fica salvo', async () => {
+  const host = await player('Dona');
+  await host.click('#decks [data-d=onca]');
+  assert.equal(await host.locator('#fan .card.d-onca').count(), 3);
+  const ana = await player('Ana', `/?mesa=${await open(host, false)}`);
+  await ana.waitForSelector('#hand .card');
+  await host.waitForSelector('#hand .card.d-onca');
+  assert.equal(await ana.locator('#topCards .card.back.d-onca').count(), 3);
+  assert.equal(await host.locator('#topCards .card[class*=" d-"]').count(), 0, 'Ana ficou no clássico');
+
+  await ana.click('#btnMenu');
+  await ana.click('#sDecks [data-d=cordel]');
+  await ana.click('#sClose');
+  await host.waitForSelector('#topCards .card.d-cordel');
+
+  const [first, mine] = host.views.at(-1).turn === 0 ? [host, 'onca'] : [ana, 'cordel'];
+  await first.locator('#hand .card').first().click();
+  await first.click('[data-a=play]:not(:disabled)');
+  for (const p of [host, ana]) await p.waitForSelector(`#cross .card.d-${mine}`);
+
+  await ana.reload();
+  await ana.waitForSelector('#hand .card.d-cordel');
+  assert.deepEqual([...host.errors, ...ana.errors], []);
+});
