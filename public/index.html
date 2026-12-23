@@ -631,8 +631,8 @@ function maybeBotHint() {
   clearTimeout(hintTimer);
   hintTimer = setTimeout(() => {
     if (!G || !advice || advice.callId !== callId || advice.suggestion) return;
-    const a = T.bot(G, to); // opina pelas próprias cartas, com o mesmo critério de quando decide
-    if (a && a.t === 'resp' && applyHint(to, { t: 'hint', r: a.r })) {
+    const r = T.advise(G, to);
+    if (r && applyHint(to, { t: 'hint', r })) {
       render(withAdvice(T.view(G, 0), 0));
       sendAll();
     }

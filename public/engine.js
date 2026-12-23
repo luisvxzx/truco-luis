@@ -291,6 +291,40 @@
     return { t: 'play', i: high() };
   }
 
+  /* Conselho do computador ao parceiro diante de um pedido: só manda ir com carta forte na mão.
+     Sem sorteio nem blefe, e só com o que esta cadeira pode ver: as próprias cartas, a mesa e as rodadas. */
+  function advise(G, p) {
+    const t = team(p);
+    if (G.phase !== 'play' || !G.pending || G.pending.team === t) return null;
+    const cards = G.hands[p].map((c) => power(G, c)).sort((a, b) => b - a);
+    const won = G.rounds.filter((r) => r === t).length;
+    const tied = G.rounds.includes(-1);
+    let lost = G.rounds.filter((r) => r === 1 - t).length;
+    let ours = -1, theirs = -1, mine = -1;
+    for (const x of G.table) {
+      const q = power(G, x.c);
+      if (x.p === p) mine = q;
+      if (team(x.p) === t) ours = Math.max(ours, q); else theirs = Math.max(theirs, q);
+    }
+    if (ours > theirs) {
+      // a carta que está ganhando a mesa conta; a do parceiro, só se esta rodada pode fechar a mão
+      if (ours === mine || won || tied) cards.push(ours);
+    } else if (theirs >= 0 && (mine >= 0 || !(cards[0] >= theirs))) {
+      lost++; // não tem como ajudar nesta rodada: conta como perdida
+      if (mine < 0) cards.pop();
+    }
+    cards.sort((a, b) => b - a);
+    const [a = -1, b = -1] = cards;
+    let go, up;
+    if (lost > 1 || (lost && tied)) go = up = false;
+    else if (won && !lost) { go = a >= 8; up = a >= 12; } // falta uma rodada, com duas chances
+    else if (won || tied) { go = a >= 9; up = a >= 12; } // a próxima rodada decide
+    else if (lost) { go = a >= 10 && b >= 8; up = a >= 12 && b >= 10; } // precisa ganhar as duas
+    else { go = a >= 12 || (a >= 10 && b >= 7) || b >= 8; up = a >= 12 && b >= 10; }
+    if (up && G.pending.to < 4) return 'up';
+    return go ? 'ok' : 'run';
+  }
+
   // Qual computador deve agir agora (só age quem não tem humano decidindo pela dupla)
   function botTurn(G) {
     const isBot = (p) => !!G.bots[p];
@@ -302,7 +336,7 @@
     return isBot(G.turn) ? G.turn : -1;
   }
 
-  const api = { RANKS, SUITS, SUIT_NAMES, VALUES, CALLS, team, power, newGame, deal, act, advance, view, bot, botTurn, handWinner, canTruco };
+  const api = { RANKS, SUITS, SUIT_NAMES, VALUES, CALLS, team, power, newGame, deal, act, advance, view, bot, advise, botTurn, handWinner, canTruco };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Truco = api;
 })(typeof window !== 'undefined' ? window : globalThis);

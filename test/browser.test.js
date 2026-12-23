@@ -103,7 +103,8 @@ test('se o código sorteado já tem mesa, a segunda ganha outro', async () => {
 test('o parceiro computador opina pelas cartas que tem', async () => {
   const weak = [{ r: 0, s: 0 }, { r: 1, s: 0 }, { r: 2, s: 0 }];
   const strong = [{ r: 0, s: 3 }, { r: 3, s: 2 }, { r: 9, s: 0 }];
-  for (const [hand, answer] of [[weak, 'correr'], [strong, 'aceitar']]) {
+  const good = [{ r: 9, s: 0 }, { r: 8, s: 0 }, { r: 0, s: 0 }];
+  for (const [hand, answer] of [[weak, 'correr'], [good, 'aceitar'], [strong, 'pedir Seis']]) {
     const p = await player('Dona');
     await p.evaluate((h) => {
       const T = window.Truco, { newGame, bot } = T;
