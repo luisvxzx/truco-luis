@@ -66,7 +66,6 @@ export function start(options = {}) {
 
   wss.on('connection', (ws) => {
     ws.missed = 0;
-    ws.on('pong', () => { ws.missed = 0; });
     ws.on('error', () => { /* o 'close' vem em seguida */ });
     const conn = {
       send(obj) { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(obj)); },
@@ -76,6 +75,7 @@ export function start(options = {}) {
     const recent = [];
 
     ws.on('message', (raw) => {
+      ws.missed = 0;
       const now = Date.now();
       while (recent.length && now - recent[0] > 1000) recent.shift();
       if (recent.length >= 40) return;
@@ -87,7 +87,10 @@ export function start(options = {}) {
       if (msg.op === 'join') tables.join(conn, msg);
       else if (msg.op === 'act') tables.act(conn, msg);
       else if (msg.op === 'ping') conn.send({ op: 'pong' });
-      else if (msg.op === 'leave') {
+      else if (msg.op === 'bye') {
+        tables.drop(conn);
+        ws.close(1000, 'bye');
+      } else if (msg.op === 'leave') {
         tables.leave(conn);
         ws.close(1000, 'leave');
       }
@@ -96,18 +99,17 @@ export function start(options = {}) {
     ws.on('close', () => tables.drop(conn));
   });
 
-  // A borda do Render pode segurar a conexão por dezenas de segundos depois que o aparelho sumiu.
-  // Por isso o servidor não espera o 'close': confere a despedida e o silêncio de cada um.
+  // A borda do Render segura a conexão por dezenas de segundos depois que o aparelho sumiu e
+  // responde sozinha ao ping do WebSocket. Por isso a pergunta é uma mensagem do jogo, que só a
+  // página responde. Partindo do servidor, funciona também com a aba em segundo plano.
   const pingTimer = setInterval(() => {
     for (const ws of wss.clients) {
-      if (ws.readyState !== ws.OPEN) {
-        tables.drop(ws.conn);
-      } else if (ws.missed >= 3) {
+      if (ws.missed >= 3) {
         tables.drop(ws.conn, true);
         ws.terminate();
       } else {
         ws.missed += 1;
-        ws.ping();
+        ws.conn.send({ op: 'ping' });
       }
     }
   }, beatMs);

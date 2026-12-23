@@ -17,7 +17,11 @@ let lastId = 0;
 async function client(code, n, extra = {}) {
   const ws = new WebSocket(`ws://127.0.0.1:${app.port}/ws`);
   const log = [];
-  ws.on('message', (raw) => log.push(JSON.parse(raw)));
+  ws.on('message', (raw) => {
+    const m = JSON.parse(raw);
+    if (m.op !== 'ping') log.push(m);
+    else if (!me.mute) me.send({ op: 'pong' });
+  });
   await new Promise((r) => ws.once('open', r));
   const send = (o) => ws.send(JSON.stringify(o));
   send({ op: 'join', code, peer: id(n), cid: `cid${n}cid`, name: `J${n}`, ...extra });
@@ -125,11 +129,14 @@ test('quem criou a mesa cai e volta para a mesma partida, com as mesmas cartas',
 
 test('aparelho que some sem se despedir é substituído pelo computador', async () => {
   const [a, b] = await duel('2025');
-  a.ws._socket.pause(); // a conexão continua aberta, mas ninguém responde
+  a.mute = true; // a conexão continua aberta (e responde ao ping do WebSocket), mas a página sumiu
   await b.state((v) => v.gone.includes(0) && v.bots[0]);
   assert.ok(!b.view().gone.includes(1), 'quem responde fica');
+  const back = await client('2025', 1);
+  await b.state((v) => !v.gone.length && !v.bots[0]);
+  back.send({ op: 'bye' }); // fechou a página
+  await b.state((v) => v.gone.includes(0));
   b.send({ op: 'leave' });
-  a.ws.terminate();
 });
 
 test('todos caem: a mesa espera um tempo e depois some', async () => {

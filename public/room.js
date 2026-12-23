@@ -38,6 +38,7 @@
         clearTimeout(retryTimer); clearTimeout(joinTimer); clearInterval(pingTimer);
         document.removeEventListener('visibilitychange', wake);
         window.removeEventListener('online', wake);
+        window.removeEventListener('pagehide', bye);
         const sock = ws;
         ws = null;
         if (sock) { try { sock.close(1000); } catch {} }
@@ -52,7 +53,8 @@
         let msg;
         try { msg = JSON.parse(raw); } catch { return; }
         pingAt = 0;
-        if (msg.op === 'st') onState(msg);
+        if (msg.op === 'ping') send({ op: 'pong' });
+        else if (msg.op === 'st') onState(msg);
         else if (msg.op === 'err') end(msg.code);
         else if (msg.op === 'hello') {
           attempt = 0;
@@ -97,10 +99,14 @@
         if (ws) beat(); else open();
       }
 
+      // Fechou ou recarregou a página: avisa na hora, sem perder o direito à cadeira.
+      function bye() { send({ op: 'bye' }); }
+
       const joinTimer = setTimeout(() => end('timeout'), JOIN_MS);
       const pingTimer = setInterval(beat, PING_MS);
       document.addEventListener('visibilitychange', wake);
       window.addEventListener('online', wake);
+      window.addEventListener('pagehide', bye);
 
       const api = {
         send,
