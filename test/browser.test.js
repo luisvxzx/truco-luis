@@ -28,6 +28,15 @@ async function player(name, path = '/', init) {
   await page.goto(url + path);
   return page;
 }
+// Cada página recebe a sua visão no seu tempo: espera a última cumprir a condição.
+async function seen(page, fn) {
+  for (let i = 0; i < 200; i++) {
+    const v = page.views.at(-1);
+    if (v && fn(v)) return;
+    await page.waitForTimeout(25);
+  }
+  assert.fail('visão não chegou: ' + fn);
+}
 async function open(host, four) {
   await host.click(four ? '#n4' : '#n2');
   await host.click('#btnCreate');
@@ -79,10 +88,10 @@ test('duplas: ninguém recebe cartas alheias, e quem volta retoma a cadeira', as
   const [ana] = guests;
   await ana.goto('about:blank');
   await host.waitForFunction(() => document.getElementById('banner').textContent.includes('Ana'));
-  assert.equal(guests[1].views.at(-1).bots.filter(Boolean).length, 1);
+  await seen(guests[1], (v) => v.bots?.filter(Boolean).length === 1);
   await ana.goto(`${url}/?mesa=${code}`);
   await ana.waitForSelector('#hand .card');
-  assert.ok(ana.views.at(-1).bots.every((b) => !b), 'o computador devolveu a cadeira');
+  await seen(ana, (v) => v.bots?.every((b) => !b)); // o computador devolveu a cadeira
   await host.waitForFunction(() => document.getElementById('banner').textContent.includes('Ana voltou'));
   assert.deepEqual([host, ...guests].flatMap((p) => p.errors), []);
 });
