@@ -5,13 +5,22 @@
   const REVEAL_MS = 1400;
   const HANDOVER_MS = 2700;
   const HINT_MS = 900;
+  const SAY_MS = 2000; // intervalo mínimo entre provocações da mesma cadeira
+  // O servidor só repassa o número da frase: ninguém manda texto livre para a mesa.
+  const SAYS = ['Tá com medo?', 'Pede truco, vai!', 'Só isso?', 'Essa já é minha!', 'Vai correr de novo?', 'Tô com o zap!', 'Joga logo!', 'Chora não!', '😂', '🐔', '😱', '👏'];
+  const REPLIES = [0, 1, 2, 7, 8, 11]; // o que o computador responde; nada que fale das cartas dele
   const botDelay = () => 750 + Math.random() * 550;
 
   // Nasce pausada: quem cria chama resume() quando estiver pronto para receber onChange.
   // reveal: mostra as cartas de todos no fim da mão (só no treino).
-  function create({ v, names, bots, rnd, onChange, speed = 1, reveal = false }) {
+  function create({ v, names, bots, rnd, onChange, onSay = () => {}, speed = 1, reveal = false }) {
     const G = T.newGame(v, names, names.length, rnd, bots);
+    const machines = names.flatMap((_, i) => (bots[i] ? [i] : [])); // não conta quem só está substituindo alguém
+    const saidAt = [];
+    const wins = [0, 0];       // placar da noite: partidas ganhas por lado nesta mesa
+    const again = new Set();   // cadeiras que pediram revanche
     let advice = null;
+    let replyTimer = null;
     let paused = true;
     let stepTimer = null, botTimer = null, hintTimer = null;
 
@@ -20,8 +29,10 @@
       stepTimer = botTimer = hintTimer = null;
     }
 
+    let counted = false;
     function changed() {
       G.seq++;
+      if (G.phase === 'over' && !counted) { counted = true; wins[G.winner]++; }
       onChange();
       schedule();
     }
@@ -41,6 +52,33 @@
         }, botDelay() * speed);
       }
       scheduleBotHint();
+    }
+
+    // --- revanche: começa quando todas as pessoas presentes aceitam ---
+    // Pedir não muda o seq, para dois pedidos ao mesmo tempo valerem os dois.
+    function tryRematch(seat) {
+      const people = G.bots.flatMap((b, i) => (b ? [] : [i]));
+      if (G.phase !== 'over' || !people.length || !people.every((i) => again.has(i))) return false;
+      T.act(G, seat, { t: 'again' }, rnd);
+      again.clear();
+      counted = false;
+      changed();
+      return true;
+    }
+
+    // --- provocações ---
+    function say(seat, k) {
+      const now = Date.now();
+      if (!Number.isInteger(k) || !SAYS[k] || now - (saidAt[seat] || 0) < SAY_MS * speed) return false;
+      saidAt[seat] = now;
+      onSay(seat, k);
+      const rivals = machines.filter((i) => T.team(i) !== T.team(seat));
+      if (!G.bots[seat] && rivals.length && Math.random() < 0.6) {
+        clearTimeout(replyTimer);
+        const pick = (list) => list[Math.floor(Math.random() * list.length)];
+        replyTimer = setTimeout(() => say(pick(rivals), pick(REPLIES)), 1300 * speed);
+      }
+      return true;
     }
 
     // --- opinião do parceiro (duplas, enquanto há um pedido na mesa) ---
@@ -83,6 +121,13 @@
           onChange();
           return true;
         }
+        if (a.t === 'say') return say(seat, a.k);
+        if (a.t === 'again') {
+          if (G.phase !== 'over') return false;
+          again.add(seat);
+          if (!tryRematch(seat)) onChange();
+          return true;
+        }
         if (!T.act(G, seat, a, rnd)) return false;
         changed();
         return true;
@@ -90,6 +135,8 @@
       // O que a cadeira pode ver: só as próprias cartas.
       view(seat) {
         const view = T.view(G, seat, reveal);
+        view.wins = wins.slice();
+        view.again = [...again];
         syncAdvice();
         if (advice && (seat === advice.from || seat === advice.to)) {
           view.advice = {
@@ -105,13 +152,13 @@
       setBot(seat, on) {
         if (!!G.bots[seat] === on) return;
         G.bots[seat] = on;
-        schedule();
+        if (!tryRematch(seat)) schedule(); // quem saiu não segura a revanche dos outros
       },
       rename(seat, name) { G.names[seat] = name; },
-      pause() { paused = true; stopTimers(); },
+      pause() { paused = true; stopTimers(); clearTimeout(replyTimer); },
       resume() { if (paused) { paused = false; schedule(); } },
     };
   }
 
-  root.TrucoMatch = { create };
+  root.TrucoMatch = { create, SAYS, SAY_MS };
 })(typeof window !== 'undefined' ? window : globalThis);
