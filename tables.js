@@ -225,14 +225,15 @@ export function createTables({ graceMs = 10_000, ownerMs = 180_000, emptyMs = 60
     broadcast(t);
   }
 
-  function drop(conn) {
+  // silent: a conexão já estava muda há alguns segundos, então a tolerância que falta é menor.
+  function drop(conn, silent) {
     const at = where.get(conn);
     if (!at) return;
     const { table: t, seat } = at;
     where.delete(conn);
     seat.conn = null;
     clearTimeout(seat.timer);
-    seat.timer = setTimeout(() => markAway(t, seat), graceMs);
+    seat.timer = setTimeout(() => markAway(t, seat), silent ? graceMs / 4 : graceMs);
     checkEmpty(t);
   }
 
