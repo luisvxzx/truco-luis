@@ -55,8 +55,8 @@
       hintTimer = setTimeout(() => {
         syncAdvice();
         if (!advice) return;
-        const a = T.bot(G, advice.to); // opina pelas próprias cartas, com o mesmo critério de quando decide
-        if (a && a.t === 'resp' && hint(advice.to, { t: 'hint', r: a.r })) onChange();
+        const r = T.advise(G, advice.to);
+        if (r && hint(advice.to, { t: 'hint', r })) onChange();
       }, HINT_MS * speed);
     }
     function hint(seat, a) {

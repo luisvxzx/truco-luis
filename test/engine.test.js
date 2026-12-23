@@ -69,3 +69,27 @@ test('partidas entre computadores terminam sem jogada inválida', () => {
     assert.equal(G.sc[G.winner], 12);
   }
 });
+
+test('o parceiro só aconselha a ir com carta forte, sem sorteio', () => {
+  // mineiro: zap é o 4 de paus, copas o 7 de copas; a cadeira 1 pede e a 2 aconselha
+  const ask = (hand, { rounds = [], table = [], to = 1 } = {}) => {
+    const G = T.newGame('mineiro', [], 4);
+    Object.assign(G, { rounds, table, pending: { by: 1, team: 1, to } });
+    G.hands[2] = hand;
+    const seen = new Set(Array.from({ length: 50 }, () => T.advise(G, 2)));
+    assert.equal(seen.size, 1, 'mesma situação, mesmo conselho');
+    return [...seen][0];
+  };
+  const zap = c('4', '♣'), copas = c('7', '♥'), ouros = c('7', '♦');
+  const junk = [c('4', '♦'), c('5', '♦'), c('6', '♦')];
+  assert.equal(ask(junk), 'run');
+  assert.equal(ask([c('J', '♦'), c('J', '♠'), c('4', '♦')]), 'run', 'dois valetes não bastam');
+  assert.equal(ask([c('3', '♦'), c('2', '♦'), c('4', '♦')]), 'ok');
+  assert.equal(ask([zap, copas, c('4', '♦')]), 'up');
+  assert.equal(ask([zap, copas, c('4', '♦')], { to: 4 }), 'ok', 'depois do doze não há aumento');
+  assert.equal(ask([c('4', '♦'), c('6', '♦')], { rounds: [0] }), 'run', 'ganhar a primeira não basta sem carta');
+  assert.equal(ask([c('3', '♦'), c('4', '♦')], { rounds: [0] }), 'ok');
+  assert.equal(ask([ouros, c('4', '♦')], { rounds: [1] }), 'run', 'precisa ganhar as duas e só tem uma carta');
+  assert.equal(ask([c('3', '♦')], { rounds: [0, 1], table: [{ p: 1, c: zap }] }), 'run', 'a mesa já está perdida');
+  assert.equal(ask([], { rounds: [0, 1], table: [{ p: 1, c: ouros }, { p: 2, c: zap }] }), 'up', 'a carta dele já ganha a mesa');
+});
