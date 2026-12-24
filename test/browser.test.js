@@ -308,6 +308,36 @@ test('cada momento da mesa toca o seu som, e o mudo cala tudo', async () => {
   assert.deepEqual(p.errors, []);
 });
 
+test('som no iPhone: libera ao soltar o dedo, toca no silencioso e descansa fora da tela', async () => {
+  const p = await player('Dona');
+  const seen = await p.evaluate(async () => {
+    const session = { type: 'auto' };
+    Object.defineProperty(navigator, 'audioSession', { value: session, configurable: true });
+    const states = [];
+    const { resume, suspend } = AudioContext.prototype;
+    AudioContext.prototype.resume = function () { states.push('resume'); return resume.call(this); };
+    AudioContext.prototype.suspend = function () { states.push('suspend'); return suspend.call(this); };
+    const fire = (type) => document.body.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: 'touch' }));
+    const out = {};
+    const mute = document.getElementById('btnMute');
+    mute.click(); out.mutedType = session.type;
+    mute.click(); out.type = session.type;
+    const hide = (v) => { Object.defineProperty(document, 'hidden', { value: v, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); };
+    hide(true); await new Promise((r) => setTimeout(r, 300));
+    states.length = 0;
+    fire('pointerdown'); out.down = states.length;
+    fire('pointerup'); out.up = states.includes('resume');
+    await new Promise((r) => setTimeout(r, 300));
+    states.length = 0;
+    hide(true); out.hidden = states.includes('suspend');
+    await new Promise((r) => setTimeout(r, 300));
+    hide(false); out.back = states.includes('resume');
+    return out;
+  });
+  assert.deepEqual(seen, { mutedType: 'ambient', type: 'playback', down: 0, up: true, hidden: true, back: true });
+  assert.deepEqual(p.errors, []);
+});
+
 test('carta coberta e tempo da jogada na mesa online', async () => {
   const host = await player('Dona');
   await host.click('#decks [data-d=onca]');
