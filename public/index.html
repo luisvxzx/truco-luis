@@ -870,7 +870,13 @@ function audioContext() {
   }
   return audioCtx;
 }
+// No iPhone, "playback" toca mesmo no modo silencioso, mas pausa a música de
+// outros apps. Com o jogo mudo não há por que pausar nada.
+function setAudioSession() {
+  try { if (navigator.audioSession) navigator.audioSession.type = muted ? 'ambient' : 'playback'; } catch {}
+}
 function unlockAudio() {
+  if (muted) return;
   const ctx = audioContext();
   if (!ctx) return;
   if (ctx.state !== 'running') ctx.resume().catch(() => {});
@@ -917,11 +923,13 @@ function prepareSounds(ctx) {
   setTimeout(next, 200);
 }
 function playFx(which, arg = 0, speed = 1) {
-  if (muted) return;
+  if (muted || document.hidden) return;
   const ctx = audioContext();
   if (!ctx) return;
+  const asked = performance.now();
   const go = () => {
-    if (muted || ctx.state !== 'running') return;
+    // Se o som demorou a ser liberado, a jogada já passou: melhor calar.
+    if (muted || ctx.state !== 'running' || performance.now() - asked > 500) return;
     const buf = which in TrucoSounds ? soundBuffer(ctx, which, arg) : soundCache.get(which);
     if (!buf) return;
     const src = ctx.createBufferSource();
@@ -942,16 +950,26 @@ function applyMute() {
   const b = $('btnMute');
   b.setAttribute('aria-pressed', muted ? 'true' : 'false');
   b.setAttribute('aria-label', muted ? 'Ativar sons' : 'Silenciar');
+  setAudioSession();
 }
 applyMute();
 $('btnMute').onclick = () => {
-  unlockAudio();
   muted = !muted;
   if (audioOut) audioOut.gain.value = muted ? 0 : 1;
   store.set('truco.mute', muted ? '1' : '0');
   applyMute();
+  unlockAudio();
 };
-document.addEventListener('pointerdown', unlockAudio, { capture: true });
+// No toque, o navegador só libera o som quando o dedo sai da tela; o
+// pointerdown não conta.
+for (const ev of ['pointerup', 'touchend', 'click', 'keydown']) document.addEventListener(ev, unlockAudio, { capture: true });
+// Fora da tela o som descansa e devolve o áudio aos outros apps. Se a volta não
+// for aceita aqui, o próximo toque resolve.
+document.addEventListener('visibilitychange', () => {
+  if (!audioCtx) return;
+  if (document.hidden) audioCtx.suspend().catch(() => {});
+  else unlockAudio();
+});
 
 // --- arrastar a carta até a mesa ---
 const DRAG_SLOP = 14;
